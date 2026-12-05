@@ -36,7 +36,7 @@ def smtp_settings(values):
     return config
 
 
-def shop_message(sample, title, mode, sender, recipient):
+def shop_message(sample, title, mode, sender, recipient, *, images=None, diary=()):
     if mode not in ("simple", "full"):
         raise ValueError("未知邮件模式")
     message = EmailMessage()
@@ -45,24 +45,30 @@ def shop_message(sample, title, mode, sender, recipient):
     message["Subject"] = title
     lines = [title, ""]
     rows = []
-    for item in daily_group(sample)["list"]:
+    for index, item in enumerate(daily_group(sample)["list"]):
         name = item["goods_name"]
         cost = price(item["rmb_price"])
         if not name or cost is None:
             raise ValueError("缺少商品名称或价格")
         lines.append(f"{name}：{cost} 点券")
         if mode == "full":
-            url = picture(item.get("goods_pic"))
+            url = images[index] if images is not None else picture(item.get("goods_pic"))
             image = f'<img src="{html.escape(url, quote=True)}" width="120" alt="">' if url else ""
             rows.append(f"<tr><td>{image}</td><td>{html.escape(name)}</td><td>{cost} 点券</td></tr>")
     notice = "检测到疑似夜市数据，已保存样本" if suspect(sample) else ""
     if notice:
         lines.extend(["", notice])
+    if diary:
+        lines.extend(["", *diary])
     message.set_content("\n".join(lines))
     if mode == "full":
         body = (f"<h2>{html.escape(title)}</h2><table><thead><tr><th>图片</th><th>皮肤</th>"
                 "<th>价格</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
-        message.add_alternative(body + (f"<p>{notice}</p>" if notice else ""), subtype="html")
+        if notice:
+            body += f"<p>{notice}</p>"
+        if diary:
+            body += "<p>" + "<br>".join(html.escape(line) for line in diary) + "</p>"
+        message.add_alternative(body, subtype="html")
     return message
 
 
@@ -74,7 +80,8 @@ def deliver(directory, values):
         issue = json.loads((directory / "issue.json").read_text(encoding="utf8"))
         sample = json.loads((directory / "shop.json").read_text(encoding="utf8"))
         message = shop_message(sample, issue["title"], values.get("MODE") or "full",
-                               config["SMTP_USER"], config["MAIL_TO"])
+                               config["SMTP_USER"], config["MAIL_TO"],
+                               images=issue.get("images"), diary=issue.get("diary", []))
         host, port = config["SMTP_HOST"], int(config["SMTP_PORT"])
         context = ssl.create_default_context()
         if port == 465:

@@ -9,7 +9,7 @@ concurrency:
   group: daily-shop
   cancel-in-progress: false
 permissions:
-  contents: read
+  contents: write
   issues: write
 jobs:
   daily:
@@ -27,6 +27,7 @@ jobs:
           SHOP_LOGIN: ${{ secrets.SHOP_LOGIN }}
           MODE: ${{ vars.MODE }}
           WISHLIST: ${{ vars.WISHLIST }}
+          WISHLIST_ONLY: ${{ vars.WISHLIST_ONLY || 'false' }}
         run: python3 -B -m valshop.run_daily prepare
       - name: 保存脱敏样本
         if: always() && steps.prepare.outputs.sample == 'true'

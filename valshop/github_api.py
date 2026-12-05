@@ -119,7 +119,7 @@ class Setup:
                 put(name, value)
         put("SMTP_PASS", smtp["SMTP_PASS"])
 
-    def configure(self, info, mode, wishlist, smtp=None):
+    def configure(self, info, mode, wishlist, smtp=None, *, wishlist_only=False):
         from valshop.zhangwa import fetch_shop, check_shop
         from valshop.render import daily_group
         from valshop.mail import smtp_settings
@@ -134,7 +134,8 @@ class Setup:
         path, branch = self.repository()
         login = {k: info[k] for k in ("wt", "user_id", "access_token", "openid", "third_type") if info.get(k)}
         self.write_secrets(path, login, smtp)
-        for name, value in (("MODE", mode), ("WISHLIST", wishlist.strip())):
+        for name, value in (("MODE", mode), ("WISHLIST", wishlist.strip()),
+                            ("WISHLIST_ONLY", "true" if wishlist_only else "false")):
             route = path + "/actions/variables"
             try:
                 self.api("GET", route + "/" + name)

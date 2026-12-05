@@ -4,12 +4,14 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 from valshop.zhangwa import LoginExpired, check_shop, fetch_shop
-from valshop.render import render, sanitize
+from valshop.render import daily_items, render, sanitize, shop_images, suspect
 from valshop.icons import load_lookup
+from valshop.wishlist import match_wishes, record
 
 
 def api(method, path, payload=None, *, pages=False):
@@ -40,7 +42,12 @@ def daily_issue(issues, day):
 
 
 def close_previous(issues, day):
-    previous = daily_issue(issues, day - timedelta(days=1))
+    dated = []
+    for issue in issues:
+        match = re.fullmatch(r"(?:【心愿单命中】)?【每日商店】(\d{4}-\d{2}-\d{2})", issue["title"])
+        if match and match[1] < day.isoformat():
+            dated.append((match[1], issue))
+    previous = max(dated, key=lambda entry: entry[0])[1] if dated else None
     if previous and previous["state"] == "open":
         api("PATCH", f"issues/{previous['number']}", {"state": "closed"})
 
@@ -85,9 +92,17 @@ def prepare(directory, owner):
         expired(list_issues("login-expired"), owner)
         return
     mode = os.getenv("MODE") or "full"
-    title, body = render(sample, day, owner, mode, os.getenv("WISHLIST", ""),
-                         icon_lookup=load_lookup() if mode == "full" else None)
-    (directory / "issue.json").write_text(json.dumps(dict(title=title, body=body, day=str(day))), encoding="utf8")
+    items = daily_items(sample)
+    wishes = match_wishes(os.getenv("WISHLIST", ""), items)
+    diary = record(wishes, day)
+    quiet = os.getenv("WISHLIST_ONLY", "").strip().lower() == "true"
+    if quiet and wishes and not any(skin for _, skin in wishes.values()) and not suspect(sample):
+        print("免打扰：今日未命中心愿单，已记录蹲皮进度，跳过每日 Issue 和 SMTP。")
+        return
+    images = shop_images(items, load_lookup()) if mode == "full" else []
+    title, body = render(sample, day, owner, mode, wishes, images=images, diary=diary)
+    issue = dict(title=title, body=body, day=str(day), images=images, diary=diary)
+    (directory / "issue.json").write_text(json.dumps(issue), encoding="utf8")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
         print("publish=true", file=out)
 
@@ -99,8 +114,7 @@ def publish(directory):
     issues = list_issues(DAILY_LABEL)
     if not daily_issue(issues, day):
         ensure_label(DAILY_LABEL, "1d76db")
-        issue["labels"] = [DAILY_LABEL]
-        created = api("POST", "issues", issue)
+        created = api("POST", "issues", dict(title=issue["title"], body=issue["body"], labels=[DAILY_LABEL]))
         print("已创建", created["html_url"])
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
             print("created=true", file=out)

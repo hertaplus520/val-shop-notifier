@@ -3,6 +3,8 @@ import html
 import re
 from urllib.parse import urlsplit
 
+from valshop.wishlist import match_wishes
+
 
 def discount_field(key):
     return any(word in key.lower() for word in (
@@ -102,31 +104,44 @@ def suspect(sample):
     return False
 
 
-def render(sample, day, owner, mode, wishlist, *, icon_lookup=None):
-    if mode not in {"simple", "full"}:
-        raise ValueError("MODE 必须是 simple 或 full")
+def daily_items(sample):
     items = daily_group(sample).get("list")
     if not isinstance(items, list) or not items:
         raise ValueError("每日商品为空")
-    words = [w.strip() for w in wishlist.split(",") if w.strip()]
-    hit = False
+    if any(not isinstance(item, dict) or not item.get("goods_name")
+           or price(item.get("rmb_price")) is None for item in items):
+        raise ValueError("每日商品缺少名称或点券价格")
+    return items
+
+
+def shop_images(items, lookup):
+    return [(lookup(item) if lookup else None) or picture(item.get("goods_pic")) for item in items]
+
+
+def render(sample, day, owner, mode, wishlist, *, icon_lookup=None, images=None, diary=()):
+    if mode not in {"simple", "full"}:
+        raise ValueError("MODE 必须是 simple 或 full")
+    items = daily_items(sample)
+    wishes = match_wishes(wishlist, items) if isinstance(wishlist, str) else wishlist
     rows = [f"@{owner}", "", f"今日商店（{day}）", ""]
     if mode == "full":
+        if images is None:
+            images = shop_images(items, icon_lookup)
         rows.extend(["| 图片 | 皮肤 | 价格 |", "|---|---|---:|"])
-    for item in items:
+    for index, item in enumerate(items):
         name = item.get("goods_name")
         cost = price(item.get("rmb_price"))
-        if not name or cost is None:
-            raise ValueError("每日商品缺少名称或点券价格")
-        hit |= any(w in name for w in words)
         name = html.escape(name).replace("|", "\\|").replace("\n", " ")
         if mode == "simple":
             rows.append(f"- {name}：{cost} 点券")
         else:
-            url = (icon_lookup(item) if icon_lookup else None) or picture(item.get("goods_pic"))
+            url = images[index]
             image = f"![{name}]({url})" if url else ""
             rows.append(f"| {image} | {name} | {cost} 点券 |")
     if suspect(sample):
         rows.extend(["", "检测到疑似夜市数据，已保存样本"])
+    if diary:
+        rows.extend(["", "  \n".join(html.escape(line) for line in diary)])
+    hit = any(skin for _, skin in wishes.values())
     title = ("【心愿单命中】" if hit else "") + f"【每日商店】{day}"
     return title, "\n".join(rows)
