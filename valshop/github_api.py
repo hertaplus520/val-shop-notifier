@@ -96,20 +96,44 @@ class Setup:
             self.api("PATCH", path, {"has_issues": True})
         return path, repo["default_branch"]
 
-    def configure(self, info, mode, wishlist):
+    def write_secrets(self, path, login, smtp):
         from nacl.public import PublicKey, SealedBox
+        key = self.api("GET", path + "/actions/secrets/public-key")
+        box = SealedBox(PublicKey(base64.b64decode(key["key"])))
+        route = path + "/actions/secrets/"
+        def put(name, value):
+            encrypted = base64.b64encode(box.encrypt(value.encode())).decode("ascii")
+            self.api("PUT", route + name, {"encrypted_value": encrypted, "key_id": key["key_id"]})
+
+        put("SHOP_LOGIN", json.dumps(login))
+        if smtp is None:
+            return
+        # Keep delivery disabled during a multi-secret update. Write the password last.
+        try:
+            self.api("DELETE", route + "SMTP_PASS")
+        except GitHubError as exc:
+            if exc.status != 404:
+                raise
+        for name, value in smtp.items():
+            if name != "SMTP_PASS":
+                put(name, value)
+        put("SMTP_PASS", smtp["SMTP_PASS"])
+
+    def configure(self, info, mode, wishlist, smtp=None):
         from valshop.zhangwa import fetch_shop, check_shop
         from valshop.render import daily_group
+        from valshop.mail import smtp_settings
+        if smtp is not None:
+            smtp = smtp_settings(smtp)
+            if smtp is None:
+                raise ValueError("请填全五项 SMTP 设置")
         shop = fetch_shop(info)
         check_shop(shop)
         if not daily_group(shop).get("list"):
             raise RuntimeError("账号未返回每日商店商品")
         path, branch = self.repository()
-        key = self.api("GET", path + "/actions/secrets/public-key")
         login = {k: info[k] for k in ("wt", "user_id", "access_token", "openid", "third_type") if info.get(k)}
-        encrypted = SealedBox(PublicKey(base64.b64decode(key["key"]))).encrypt(json.dumps(login).encode())
-        self.api("PUT", path + "/actions/secrets/SHOP_LOGIN", {
-            "encrypted_value": base64.b64encode(encrypted).decode(), "key_id": key["key_id"]})
+        self.write_secrets(path, login, smtp)
         for name, value in (("MODE", mode), ("WISHLIST", wishlist.strip())):
             route = path + "/actions/variables"
             try:

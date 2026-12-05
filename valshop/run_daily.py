@@ -99,6 +99,8 @@ def publish(directory):
         issue["labels"] = [DAILY_LABEL]
         created = api("POST", "issues", issue)
         print("已创建", created["html_url"])
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
+            print("created=true", file=out)
     close_previous(issues, day)
 
 

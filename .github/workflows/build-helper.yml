@@ -17,6 +17,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-helper.txt pyinstaller
+      - name: 运行单元测试
+        run: python -B -m unittest discover -s tests -v
       - name: 打包桌面应用
         env:
           VALSHOP_CLIENT_ID: ${{ vars.VALSHOP_CLIENT_ID }}

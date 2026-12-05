@@ -18,6 +18,14 @@ GitHub Device Flow 已接入。构建读取仓库变量 `VALSHOP_CLIENT_ID`，�
 
 阶段 2 测试步骤与通过条件见[端到端验收](docs/e2e.md)。
 
+### 可选 SMTP 邮件
+
+默认使用 GitHub Issue。需要额外的邮件时，展开助手的「填写或更新可选 SMTP 设置」，填入 SMTP 主机、端口、发件邮箱、密码或邮箱授权码，以及收件邮箱。助手将五项分别加密写入个人私有仓库的 Actions Secrets。重新配置时保持折叠，会保留仓库原有的邮件设置。
+
+也可以在仓库中设置 `SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS` 和 `MAIL_TO`。五项齐全时，新建每日 Issue 后才发邮件；删除其中一项即可停用。465 端口使用隐式 TLS，其他端口要求服务器支持 STARTTLS。发件邮箱同时作为 SMTP 登录名。
+
+`simple` 发送纯文本名称和点券价格；`full` 发送含图片的 HTML 邮件，并附纯文本版本。发送失败会在 Actions 中留下不含密码的警告，已创建的 Issue 会保留。当天补跑识别到已有 Issue 时会跳过邮件。
+
 ### 去重与发布
 
 每日 Issue 使用 `daily-shop` 标签。任务通过仓库 Issues 列表接口按标签和全部状态分页查询，并核对机器人作者和北京时间日期。手动关闭当天的通知后，补跑仍会识别它。升级旧版时，先给已有的机器人每日商店 Issue 补上该标签。

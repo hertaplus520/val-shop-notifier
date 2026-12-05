@@ -9,6 +9,7 @@ import webbrowser
 
 import valshop
 from valshop.github_api import Setup, authorize
+from valshop.mail import smtp_settings
 from valshop.zhangwa import local_login
 
 
@@ -35,6 +36,21 @@ def main():
     ttk.Combobox(panel, values=("full", "simple"), textvariable=mode, state="readonly").grid(row=0, column=1)
     ttk.Label(panel, text="心愿单（英文逗号分隔）").grid(row=1, column=0, sticky="w")
     ttk.Entry(panel, textvariable=wishlist, width=38).grid(row=1, column=1)
+    smtp_enabled = tk.BooleanVar(value=False)
+    smtp_panel = ttk.Frame(panel)
+    smtp_panel.grid(row=3, columnspan=2, sticky="ew")
+    smtp_panel.grid_remove()
+    smtp_inputs = {}
+    for row, (key, label) in enumerate((
+            ("SMTP_HOST", "SMTP 服务器"), ("SMTP_PORT", "SMTP 端口"),
+            ("SMTP_USER", "发件邮箱"), ("SMTP_PASS", "密码或邮箱授权码"), ("MAIL_TO", "收件邮箱"))):
+        ttk.Label(smtp_panel, text=label).grid(row=row, column=0, sticky="w")
+        field = ttk.Entry(smtp_panel, width=38, show="*" if key == "SMTP_PASS" else "")
+        field.grid(row=row, column=1)
+        smtp_inputs[key] = field
+    ttk.Checkbutton(panel, text="填写或更新可选 SMTP 设置", variable=smtp_enabled,
+                    command=lambda: smtp_panel.grid() if smtp_enabled.get() else smtp_panel.grid_remove()
+                    ).grid(row=2, columnspan=2, sticky="w")
 
     def background(action, event):
         def run():
@@ -55,6 +71,15 @@ def main():
         background(lambda: authorize(ident, lambda c: events.put(("code", c)), stop), "authorized")
 
     def scan():
+        smtp = None
+        if smtp_enabled.get():
+            try:
+                smtp = smtp_settings({k: field.get() for k, field in smtp_inputs.items()})
+                if smtp is None:
+                    raise ValueError("请填全五项 SMTP 设置，或取消勾选后继续。")
+            except ValueError as exc:
+                status.set(str(exc))
+                return
         scan_button.state(["disabled"])
         try:
             account = local_login(root)
@@ -64,17 +89,18 @@ def main():
             return
         mode_value, wishes = mode.get(), wishlist.get()
         status.set("正在验证商店、配置个人私有仓库并触发首次查询…")
-        background(lambda: session["setup"].configure(account, mode_value, wishes), "done")
+        smtp_inputs["SMTP_PASS"].delete(0, tk.END)
+        background(lambda: session["setup"].configure(account, mode_value, wishes, smtp), "done")
 
     start_button = ttk.Button(panel, text="授权 GitHub", command=start)
-    start_button.grid(row=2, column=0, pady=10)
+    start_button.grid(row=4, column=0, pady=10)
     scan_button = ttk.Button(panel, text="微信扫码并配置", command=scan, state="disabled")
-    scan_button.grid(row=2, column=1)
-    ttk.Label(panel, textvariable=status, wraplength=420).grid(row=3, columnspan=2, sticky="w")
-    ttk.Entry(panel, textvariable=code, state="readonly").grid(row=4, column=0, sticky="w")
+    scan_button.grid(row=4, column=1)
+    ttk.Label(panel, textvariable=status, wraplength=420).grid(row=5, columnspan=2, sticky="w")
+    ttk.Entry(panel, textvariable=code, state="readonly").grid(row=6, column=0, sticky="w")
     link = ttk.Button(panel, text="打开 GitHub 授权页",
                       command=lambda: webbrowser.open("https://github.com/login/device"))
-    link.grid(row=4, column=1, pady=8)
+    link.grid(row=6, column=1, pady=8)
 
     def update():
         while not events.empty():

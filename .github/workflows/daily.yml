@@ -37,7 +37,20 @@ jobs:
           retention-days: 30
           if-no-files-found: error
       - name: 发布 Issue
+        id: publication
         if: success() && steps.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B -m valshop.run_daily publish
+      - name: 可选 SMTP 邮件
+        if: success() && steps.publication.outputs.created == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          MODE: ${{ vars.MODE }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: python3 -B -m valshop.mail
