@@ -150,13 +150,13 @@ def check_shop(reply):
         raise RuntimeError(f"掌瓦商店返回业务错误码 {reply['result']}")
 
 
-def local_login():
+def local_login(parent=None):
     import tkinter as tk
     from PIL import Image, ImageTk
 
     stop = threading.Event()
     messages = queue.SimpleQueue()
-    window = tk.Tk()
+    window = tk.Toplevel(parent) if parent is not None else tk.Tk()
     window.title("掌上无畏契约 · 微信扫码登录")
     caption = tk.Label(window, text="正在向微信申请二维码…", padx=24, pady=12)
     caption.pack()
@@ -190,11 +190,11 @@ def local_login():
             kind, value = messages.get()
             if kind in ("done", "error"):
                 outcome[kind] = value
-                window.quit()
+                window.destroy()
                 return
             if kind == "qr":
                 with Image.open(io.BytesIO(value)) as img:
-                    picture.image = ImageTk.PhotoImage(img)
+                    picture.image = ImageTk.PhotoImage(img, master=window)
                 picture.configure(image=picture.image)
                 caption.configure(text="请用绑定国服角色的微信扫码，在手机上确认登录。")
                 print("二维码已显示，正在等待手机确认。", flush=True)
@@ -203,14 +203,13 @@ def local_login():
                 caption.configure(text=value)
         window.after(150, update)
 
-    window.protocol("WM_DELETE_WINDOW", window.quit)
+    window.protocol("WM_DELETE_WINDOW", window.destroy)
     threading.Thread(target=worker, daemon=True).start()
     window.after(0, update)
     try:
-        window.mainloop()
+        window.wait_window()
     finally:
         stop.set()
-        window.destroy()
     if "error" in outcome:
         raise outcome["error"]
     if "done" not in outcome:

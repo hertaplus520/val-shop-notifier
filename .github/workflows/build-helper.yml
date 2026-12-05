@@ -1,0 +1,44 @@
+name: 构建配置助手
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'hertaplus520/val-shop-notifier'
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-helper.txt pyinstaller
+      - name: 打包桌面应用
+        env:
+          VALSHOP_CLIENT_ID: ${{ vars.VALSHOP_CLIENT_ID }}
+        shell: python
+        run: |
+          import os, pathlib, subprocess, sys, shutil
+          client = pathlib.Path("valshop/client_id.txt")
+          client.write_text(os.getenv("VALSHOP_CLIENT_ID", "").strip(), encoding="ascii")
+          args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed",
+                  "--name", "ValShop", "--paths", ".", "--add-data", f"{client}:valshop",
+                  "--collect-all", "nacl"]
+          if sys.platform == "win32":
+              args.append("--onefile")
+          subprocess.run([*args, "valshop/helper_gui.py"], check=True)
+          if sys.platform == "darwin":
+              subprocess.run(["ditto", "-c", "-k", "--keepParent", "dist/ValShop.app", "ValShop-macOS.zip"], check=True)
+          else:
+              shutil.copy2("dist/ValShop.exe", "ValShop-Windows.exe")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ValShop-${{ matrix.os }}
+          path: |
+            ValShop-Windows.exe
+            ValShop-macOS.zip
+          if-no-files-found: error

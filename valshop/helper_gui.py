@@ -1,0 +1,112 @@
+"""Desktop setup assistant. Run with python -m valshop.helper_gui."""
+import os
+from pathlib import Path
+import queue
+import threading
+import tkinter as tk
+from tkinter import ttk
+import webbrowser
+
+from valshop.github_api import Setup, authorize
+from valshop.zhangwa import local_login
+
+
+def client_id():
+    value = os.environ.get("VALSHOP_CLIENT_ID", "").strip()
+    config = Path(__file__).with_name("client_id.txt")
+    return value or (config.read_text(encoding="ascii").strip() if config.is_file() else "")
+
+
+def main():
+    root = tk.Tk()
+    root.title("无畏契约商店 · 配置助手")
+    panel = ttk.Frame(root, padding=18)
+    panel.pack(fill="both", expand=True)
+    mode = tk.StringVar(value="full")
+    wishlist = tk.StringVar()
+    status = tk.StringVar(value="请先授权 GitHub，再用绑定国服角色的微信扫码。")
+    code = tk.StringVar()
+    stop = threading.Event()
+    events = queue.Queue()
+    session = {}
+    ttk.Label(panel, text="推送模式").grid(row=0, column=0, sticky="w")
+    ttk.Combobox(panel, values=("full", "simple"), textvariable=mode, state="readonly").grid(row=0, column=1)
+    ttk.Label(panel, text="心愿单（英文逗号分隔）").grid(row=1, column=0, sticky="w")
+    ttk.Entry(panel, textvariable=wishlist, width=38).grid(row=1, column=1)
+
+    def background(action, event):
+        def run():
+            try:
+                events.put((event, action()))
+            except Exception as exc:
+                events.put(("error", str(exc) if isinstance(exc, RuntimeError) else
+                            "请求未完成，请检查网络和仓库权限后重试。"))
+        threading.Thread(target=run, daemon=True).start()
+
+    def start():
+        ident = client_id()
+        if not ident:
+            status.set("本构建尚未配置 OAuth App 的 Client ID。")
+            return
+        start_button.state(["disabled"])
+        status.set("正在申请 GitHub 设备码…")
+        background(lambda: authorize(ident, lambda c: events.put(("code", c)), stop), "authorized")
+
+    def scan():
+        scan_button.state(["disabled"])
+        try:
+            account = local_login(root)
+        except Exception as exc:
+            status.set(str(exc) if isinstance(exc, RuntimeError) else "扫码登录未完成。")
+            scan_button.state(["!disabled"])
+            return
+        mode_value, wishes = mode.get(), wishlist.get()
+        status.set("正在验证商店、配置个人私有仓库并触发首次查询…")
+        background(lambda: session["setup"].configure(account, mode_value, wishes), "done")
+
+    start_button = ttk.Button(panel, text="授权 GitHub", command=start)
+    start_button.grid(row=2, column=0, pady=10)
+    scan_button = ttk.Button(panel, text="微信扫码并配置", command=scan, state="disabled")
+    scan_button.grid(row=2, column=1)
+    ttk.Label(panel, textvariable=status, wraplength=420).grid(row=3, columnspan=2, sticky="w")
+    ttk.Entry(panel, textvariable=code, state="readonly").grid(row=4, column=0, sticky="w")
+    link = ttk.Button(panel, text="打开 GitHub 授权页",
+                      command=lambda: webbrowser.open("https://github.com/login/device"))
+    link.grid(row=4, column=1, pady=8)
+
+    def update():
+        while not events.empty():
+            kind, value = events.get()
+            if kind == "code":
+                code.set(value)
+                status.set("请在 GitHub 授权页输入下方设备码。")
+                webbrowser.open("https://github.com/login/device")
+            elif kind == "authorized":
+                session["setup"] = Setup(value)
+                code.set("")
+                link.state(["disabled"])
+                status.set("GitHub 授权成功。请点击「微信扫码并配置」。")
+                scan_button.state(["!disabled"])
+            elif kind == "done":
+                session.clear()
+                status.set("配置完成。已触发首次查询，可打开 Actions 查看运行结果。")
+                link.configure(text="查看首次查询", command=lambda url=value: webbrowser.open(url))
+                link.state(["!disabled"])
+            elif kind == "error":
+                code.set("")
+                status.set(value)
+                session.clear()
+                link.state(["!disabled"])
+                start_button.state(["!disabled"])
+        root.after(150, update)
+
+    root.after(0, update)
+    try:
+        root.mainloop()
+    finally:
+        stop.set()
+        session.clear()
+
+
+if __name__ == "__main__":
+    main()
