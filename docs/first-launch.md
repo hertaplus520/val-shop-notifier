@@ -2,6 +2,8 @@
 
 测试者请从维护者指定的本仓库 Actions 构建页下载对应系统的 artifact，解压后核对应用名。以下为系统提示的示例截图，图中的示例应用名与 ValShop 不同。
 
+发布前由维护者分别在 macOS 和 Windows 上启动待发布的 ValShop 构建，用实际显示 ValShop 应用名的系统截图替换下方示例。
+
 ## macOS
 
 1. 解压 `ValShop-macOS.zip`，在访达中双击 `ValShop.app`。如果提示无法验证开发者或无法检查恶意软件，点「完成」关闭提示。

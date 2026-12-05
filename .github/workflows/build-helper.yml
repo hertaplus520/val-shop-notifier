@@ -23,8 +23,12 @@ jobs:
         shell: python
         run: |
           import os, pathlib, subprocess, sys, shutil
+          from PyInstaller.archive.readers import CArchiveReader
           client = pathlib.Path("valshop/client_id.txt")
-          client.write_text(os.getenv("VALSHOP_CLIENT_ID", "").strip(), encoding="ascii")
+          expected = os.environ["VALSHOP_CLIENT_ID"].strip()
+          if not expected:
+              sys.exit("请先设置仓库变量 VALSHOP_CLIENT_ID")
+          client.write_text(expected, encoding="ascii")
           args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed",
                   "--name", "ValShop", "--paths", ".", "--add-data", f"{client}:valshop",
                   "--collect-all", "nacl"]
@@ -32,8 +36,15 @@ jobs:
               args.append("--onefile")
           subprocess.run([*args, "valshop/helper_gui.py"], check=True)
           if sys.platform == "darwin":
+              bundled = pathlib.Path("dist/ValShop.app/Contents/Frameworks/valshop/client_id.txt")
+              if bundled.read_text(encoding="ascii") != expected:
+                  sys.exit("macOS 包内 Client ID 不匹配")
               subprocess.run(["ditto", "-c", "-k", "--keepParent", "dist/ValShop.app", "ValShop-macOS.zip"], check=True)
           else:
+              archive = CArchiveReader("dist/ValShop.exe")
+              key = next(k for k in archive.toc if k.replace(chr(92), "/") == client.as_posix())
+              if archive.extract(key).decode("ascii") != expected:
+                  sys.exit("Windows 包内 Client ID 不匹配")
               shutil.copy2("dist/ValShop.exe", "ValShop-Windows.exe")
       - uses: actions/upload-artifact@v4
         with:

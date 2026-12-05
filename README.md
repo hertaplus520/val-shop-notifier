@@ -12,7 +12,11 @@
 
 首次配置时授权 GitHub，然后用微信扫码确认。助手创建或复用当前账号下由本模板生成的私有仓库 `val-shop-personal`，加密写入 `SHOP_LOGIN` 和推送设置，再触发首次查询。GitHub 授权令牌仅在本次运行内存中使用。
 
-维护者在 GitHub OAuth Apps 注册项目应用并启用 Device Flow，将公开的 Client ID 写入模板仓库变量 `VALSHOP_CLIENT_ID`，再手动运行「构建配置助手」。Windows 与 macOS 产物在该次运行的 Artifacts 中。缺少 Client ID 的开发构建只能检查界面与打包。源码运行使用 Python 3.11+、Tk、`pip install -r requirements-helper.txt` 和 `python -m valshop.helper_gui`，Client ID 可通过同名环境变量提供。
+GitHub Device Flow 已接入。构建读取仓库变量 `VALSHOP_CLIENT_ID`，并校验 Windows、macOS 产物内的公开 Client ID。使用者直接下载已配置的构建即可。源码运行使用 Python 3.11+、Tk、`pip install -r requirements-helper.txt` 和 `python -m valshop.helper_gui`，Client ID 可通过同名环境变量提供。
+
+当前可验收微信扫码。指定 MIT 参考仓库确有掌瓦 QQ 扫码实现；它从原客户端的授权回调提取访问令牌。当前 ValShop 构建没有 QQ 登录入口，QQ 账号暂不参加本轮验收。[参考仓库 QQ 模块](https://github.com/luoye520ww/nonebot-plugin-varolant/blob/c090f4f8a778ecf9fbbc5083037e8807c9f311e8/nonebot_plugin_varolant/core/qq_login.py)
+
+阶段 2 测试步骤与通过条件见[端到端验收](docs/e2e.md)。
 
 ### 去重与发布
 

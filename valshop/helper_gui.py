@@ -7,13 +7,15 @@ import tkinter as tk
 from tkinter import ttk
 import webbrowser
 
+import valshop
 from valshop.github_api import Setup, authorize
 from valshop.zhangwa import local_login
 
 
 def client_id():
     value = os.environ.get("VALSHOP_CLIENT_ID", "").strip()
-    config = Path(__file__).with_name("client_id.txt")
+    # PyInstaller places the entry script at the bundle root, and data in valshop/.
+    config = Path(valshop.__file__).with_name("client_id.txt")
     return value or (config.read_text(encoding="ascii").strip() if config.is_file() else "")
 
 
