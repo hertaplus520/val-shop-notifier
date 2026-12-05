@@ -8,6 +8,14 @@
 
 ### 配置助手
 
+下载构建后请参阅[首次打开配置助手（macOS / Windows 截图）](docs/first-launch.md)。
+
 首次配置时授权 GitHub，然后用微信扫码确认。助手创建或复用当前账号下由本模板生成的私有仓库 `val-shop-personal`，加密写入 `SHOP_LOGIN` 和推送设置，再触发首次查询。GitHub 授权令牌仅在本次运行内存中使用。
 
 维护者在 GitHub OAuth Apps 注册项目应用并启用 Device Flow，将公开的 Client ID 写入模板仓库变量 `VALSHOP_CLIENT_ID`，再手动运行「构建配置助手」。Windows 与 macOS 产物在该次运行的 Artifacts 中。缺少 Client ID 的开发构建只能检查界面与打包。源码运行使用 Python 3.11+、Tk、`pip install -r requirements-helper.txt` 和 `python -m valshop.helper_gui`，Client ID 可通过同名环境变量提供。
+
+### 去重与发布
+
+每日 Issue 使用 `daily-shop` 标签。任务通过仓库 Issues 列表接口按标签和全部状态分页查询，并核对机器人作者和北京时间日期。手动关闭当天的通知后，补跑仍会识别它。升级旧版时，先给已有的机器人每日商店 Issue 补上该标签。
+
+正式文档以本仓库为准。阶段 2 端到端验收期间模板保持私有。对外发布前须重新扫描当时的文件、完整 Git 历史和构建产物，核对凭证及测试数据，并由维护者确认公开。

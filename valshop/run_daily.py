@@ -25,8 +25,11 @@ def api(method, path, payload=None, *, pages=False):
     return [item for page in data for item in page] if pages else data
 
 
-def list_issues():
-    return [i for i in api("GET", "issues?state=all&per_page=100", pages=True)
+DAILY_LABEL = "daily-shop"
+
+
+def list_issues(label):
+    return [i for i in api("GET", f"issues?labels={label}&state=all&per_page=100", pages=True)
             if "pull_request" not in i and i["user"]["login"] == "github-actions[bot]"]
 
 
@@ -41,20 +44,24 @@ def close_previous(issues, day):
         api("PATCH", f"issues/{previous['number']}", {"state": "closed"})
 
 
+def ensure_label(name, color):
+    labels = api("GET", "labels?per_page=100", pages=True)
+    if not any(label["name"] == name for label in labels):
+        api("POST", "labels", {"name": name, "color": color})
+
+
 def expired(issues, owner):
     if any(i["state"] == "open" and any(l["name"] == "login-expired" for l in i["labels"])
            for i in issues):
         return
-    labels = api("GET", "labels?per_page=100", pages=True)
-    if not any(l["name"] == "login-expired" for l in labels):
-        api("POST", "labels", {"name": "login-expired", "color": "b60205"})
+    ensure_label("login-expired", "b60205")
     api("POST", "issues", {"title": "掌瓦登录已过期", "labels": ["login-expired"],
                            "body": f"@{owner}\n\n请在本机重新扫码登录掌瓦。"})
 
 
 def prepare(directory, owner):
     day = datetime.now(timezone(timedelta(hours=8))).date()
-    issues = list_issues()
+    issues = list_issues(DAILY_LABEL)
     if daily_issue(issues, day):
         close_previous(issues, day)
         print("当天 Issue 已存在")
@@ -74,7 +81,7 @@ def prepare(directory, owner):
             print("sample=true", file=out)
         check_shop(raw)
     except LoginExpired:
-        expired(issues, owner)
+        expired(list_issues("login-expired"), owner)
         return
     title, body = render(sample, day, owner, os.getenv("MODE") or "full", os.getenv("WISHLIST", ""))
     (directory / "issue.json").write_text(json.dumps(dict(title=title, body=body, day=str(day))), encoding="utf8")
@@ -86,8 +93,10 @@ def publish(directory):
     from datetime import date
     issue = json.loads((directory / "issue.json").read_text(encoding="utf8"))
     day = date.fromisoformat(issue.pop("day"))
-    issues = list_issues()
+    issues = list_issues(DAILY_LABEL)
     if not daily_issue(issues, day):
+        ensure_label(DAILY_LABEL, "1d76db")
+        issue["labels"] = [DAILY_LABEL]
         created = api("POST", "issues", issue)
         print("已创建", created["html_url"])
     close_previous(issues, day)
