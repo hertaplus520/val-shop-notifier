@@ -1,0 +1,132 @@
+"""Sanitize shop samples and render the daily weapon group."""
+import html
+import re
+from urllib.parse import urlsplit
+
+
+def discount_field(key):
+    return any(word in key.lower() for word in (
+        "discount", "sale_price", "original_price", "origin_price", "off_rate", "折扣",
+    ))
+
+
+def price(value):
+    return str(value) if re.fullmatch(r"[0-9]{1,9}", str(value)) else None
+
+
+def picture(value):
+    if not isinstance(value, str):
+        return None
+    url = urlsplit(value)
+    if (url.scheme != "https" or url.netloc.lower() != "game.gtimg.cn"
+            or not re.fullmatch(r"/images/val/[A-Za-z0-9_./%-]+", url.path)):
+        return None
+    return "https://game.gtimg.cn" + url.path
+
+
+def sanitize(raw, info):
+    """Retain containers and shop fields. Unknown scalar values are redacted."""
+    private = {str(info[k]) for k in ("user_id", "wt", "ct", "access_token", "openid")
+               if info.get(k)}
+    def clean(value, key=""):
+        if isinstance(value, dict):
+            out = {}
+            for field, child in value.items():
+                normalized = field.lower().replace("_", "")
+                if (not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,48}", field)
+                        or any(v in field for v in private)
+                        or any(s in normalized for s in (
+                            "token", "cookie", "account", "user", "openid", "auth", "ticket",
+                            "session", "phone", "email", "role", "uin", "credential", "guid",
+                            "profile", "identity", "nickname", "personal", "address", "mobile",
+                        )) or normalized in {"ct", "wt", "sk", "tid", "ctt", "reqid"}):
+                    continue
+                out[field] = clean(child, field)
+            return out
+        if isinstance(value, list):
+            return [clean(child, key) for child in value]
+        if any(v in str(value) for v in private):
+            return None
+        if key in {"goods_pic", "bg_image"}:
+            return picture(value)
+        if key == "goods_name" and isinstance(value, str):
+            return value if 0 < len(value) <= 120 and value.isprintable() else None
+        if key in {"title", "key", "quality"} and isinstance(value, str):
+            return value if re.fullmatch(r"[\w\s./：·！!（）()｜|+\-]{1,95}", value) else None
+        if key == "goods_id" and re.fullmatch(r"[a-fA-F0-9-]{36}", str(value)):
+            return value
+        if key in {"rmb_price", "quality", "result", "end_ts", "cur_ts", "time"} or discount_field(key):
+            if isinstance(value, (int, float)) or re.fullmatch(r"[0-9.]{1,15}%?", str(value)):
+                return value
+        return None
+    return clean(raw)
+
+
+def groups(sample):
+    sections = sample.get("data")
+    sections = sections if isinstance(sections, list) else [sections]
+    if not sections or not all(isinstance(group, dict) for group in sections):
+        raise ValueError("商店分组结构异常")
+    return sections
+
+
+def daily_group(sample):
+    sections = groups(sample)
+    daily = [s for s in sections if s.get("key") == "dailystore"]
+    if len(daily) == 1:
+        return daily[0]
+    if not daily and not sections[0].get("key"):
+        return sections[0]
+    raise ValueError("未能唯一识别每日商店分组")
+
+
+def suspect(sample):
+    def has_discount(value):
+        if isinstance(value, dict):
+            return any(discount_field(k) or has_discount(v) for k, v in value.items())
+        return isinstance(value, list) and any(has_discount(v) for v in value)
+    if has_discount(sample):
+        return True
+    daily = daily_group(sample)
+    for group in groups(sample):
+        if group is daily or group.get("key") == "kingdomstore":
+            continue
+        if group.get("key"):
+            return True
+        items = group.get("list") or []
+        if (not items or not all(isinstance(item, dict) and
+                (str(item.get("bg_image") or "").endswith("/accessory.png") or
+                 re.search(r"/(PlayerCards|Charms|Sprays|PlayerTitles)/", str(item.get("goods_pic"))))
+                for item in items)):
+            return True
+    return False
+
+
+def render(sample, day, owner, mode, wishlist):
+    if mode not in {"simple", "full"}:
+        raise ValueError("MODE 必须是 simple 或 full")
+    items = daily_group(sample).get("list")
+    if not isinstance(items, list) or not items:
+        raise ValueError("每日商品为空")
+    words = [w.strip() for w in wishlist.split(",") if w.strip()]
+    hit = False
+    rows = [f"@{owner}", "", f"今日商店（{day}）", ""]
+    if mode == "full":
+        rows.extend(["| 图片 | 皮肤 | 价格 |", "|---|---|---:|"])
+    for item in items:
+        name = item.get("goods_name")
+        cost = price(item.get("rmb_price"))
+        if not name or cost is None:
+            raise ValueError("每日商品缺少名称或点券价格")
+        hit |= any(w in name for w in words)
+        name = html.escape(name).replace("|", "\\|").replace("\n", " ")
+        if mode == "simple":
+            rows.append(f"- {name}：{cost} 点券")
+        else:
+            url = picture(item.get("goods_pic"))
+            image = f"![{name}]({url})" if url else ""
+            rows.append(f"| {image} | {name} | {cost} 点券 |")
+    if suspect(sample):
+        rows.extend(["", "检测到疑似夜市数据，已保存样本"])
+    title = ("【心愿单命中】" if hit else "") + f"【每日商店】{day}"
+    return title, "\n".join(rows)
