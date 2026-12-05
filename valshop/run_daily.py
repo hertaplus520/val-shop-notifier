@@ -9,6 +9,7 @@ import sys
 
 from valshop.zhangwa import LoginExpired, check_shop, fetch_shop
 from valshop.render import render, sanitize
+from valshop.icons import load_lookup
 
 
 def api(method, path, payload=None, *, pages=False):
@@ -83,7 +84,9 @@ def prepare(directory, owner):
     except LoginExpired:
         expired(list_issues("login-expired"), owner)
         return
-    title, body = render(sample, day, owner, os.getenv("MODE") or "full", os.getenv("WISHLIST", ""))
+    mode = os.getenv("MODE") or "full"
+    title, body = render(sample, day, owner, mode, os.getenv("WISHLIST", ""),
+                         icon_lookup=load_lookup() if mode == "full" else None)
     (directory / "issue.json").write_text(json.dumps(dict(title=title, body=body, day=str(day))), encoding="utf8")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
         print("publish=true", file=out)

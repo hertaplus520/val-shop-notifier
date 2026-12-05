@@ -102,7 +102,7 @@ def suspect(sample):
     return False
 
 
-def render(sample, day, owner, mode, wishlist):
+def render(sample, day, owner, mode, wishlist, *, icon_lookup=None):
     if mode not in {"simple", "full"}:
         raise ValueError("MODE 必须是 simple 或 full")
     items = daily_group(sample).get("list")
@@ -123,7 +123,7 @@ def render(sample, day, owner, mode, wishlist):
         if mode == "simple":
             rows.append(f"- {name}：{cost} 点券")
         else:
-            url = picture(item.get("goods_pic"))
+            url = (icon_lookup(item) if icon_lookup else None) or picture(item.get("goods_pic"))
             image = f"![{name}]({url})" if url else ""
             rows.append(f"| {image} | {name} | {cost} 点券 |")
     if suspect(sample):
