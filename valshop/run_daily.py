@@ -1,6 +1,6 @@
 """Execute a single daily issue delivery in a private GitHub repository."""
 import argparse
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -68,10 +68,11 @@ def expired(issues, owner):
 
 
 def prepare(directory, owner):
-    day = datetime.now(timezone(timedelta(hours=8))).date()
+    # The shop rolls over at 08:00 Beijing time, which is midnight UTC.
+    shop_date = datetime.now(timezone.utc).date()
     issues = list_issues(DAILY_LABEL)
-    if daily_issue(issues, day):
-        close_previous(issues, day)
+    if daily_issue(issues, shop_date):
+        close_previous(issues, shop_date)
         print("当天 Issue 已存在")
         return
     info = json.loads(os.environ.pop("SHOP_LOGIN"))
@@ -94,14 +95,14 @@ def prepare(directory, owner):
     mode = os.getenv("MODE") or "full"
     items = daily_items(sample)
     wishes = match_wishes(os.getenv("WISHLIST", ""), items)
-    diary = record(wishes, day)
+    diary = record(wishes, shop_date)
     quiet = os.getenv("WISHLIST_ONLY", "").strip().lower() == "true"
     if quiet and wishes and not any(skin for _, skin in wishes.values()) and not suspect(sample):
         print("免打扰：今日未命中心愿单，已记录蹲皮进度，跳过每日 Issue 和 SMTP。")
         return
     images = shop_images(items, load_lookup()) if mode == "full" else []
-    title, body = render(sample, day, owner, mode, wishes, images=images, diary=diary)
-    issue = dict(title=title, body=body, day=str(day), images=images, diary=diary)
+    title, body = render(sample, shop_date, owner, mode, wishes, images=images, diary=diary)
+    issue = dict(title=title, body=body, day=shop_date.isoformat(), images=images, diary=diary)
     (directory / "issue.json").write_text(json.dumps(issue), encoding="utf8")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
         print("publish=true", file=out)
