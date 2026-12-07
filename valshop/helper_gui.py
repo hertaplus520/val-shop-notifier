@@ -106,6 +106,17 @@ def main():
                       command=lambda: webbrowser.open("https://github.com/login/device"))
     link.grid(row=8, column=1, pady=8)
 
+    punctual = ttk.Frame(panel)
+    copy_button = ttk.Button(punctual, text="一键复制准点触发 URL")
+    copy_button.grid(row=0, column=0, sticky="w")
+    ttk.Label(punctual, text="将 URL 粘贴到 cron-job.org 的任务设置，安排每天 08:05 触发。",
+              wraplength=240).grid(row=0, column=1, padx=(8, 0), sticky="w")
+
+    def copy_dispatch_url(url):
+        root.clipboard_clear()
+        root.clipboard_append(url)
+        status.set("已复制准点触发 URL。")
+
     def update():
         while not events.empty():
             kind, value = events.get()
@@ -120,10 +131,13 @@ def main():
                 status.set("GitHub 授权成功。请点击「微信扫码并配置」。")
                 scan_button.state(["!disabled"])
             elif kind == "done":
+                actions_url, dispatch_url = value
                 session.clear()
                 status.set("配置完成。已触发首次查询，可打开 Actions 查看运行结果。")
-                link.configure(text="查看首次查询", command=lambda url=value: webbrowser.open(url))
+                link.configure(text="查看首次查询", command=lambda url=actions_url: webbrowser.open(url))
                 link.state(["!disabled"])
+                copy_button.configure(command=lambda url=dispatch_url: copy_dispatch_url(url))
+                punctual.grid(row=9, columnspan=2, pady=(4, 0), sticky="w")
             elif kind == "error":
                 code.set("")
                 status.set(value)

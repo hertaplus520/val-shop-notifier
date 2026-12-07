@@ -162,7 +162,10 @@ class DailyWishlistTests(unittest.TestCase):
                  patch.object(setup, "write_secrets"), patch("valshop.zhangwa.fetch_shop", return_value=SAMPLE), \
                  patch.object(setup, "api", return_value={"state": "active"}) as api:
                 options = {"wishlist_only": True} if enabled else {}
-                setup.configure({}, "simple", "离子 狂徒", **options)
+                actions_url, dispatch_url = setup.configure({}, "simple", "离子 狂徒", **options)
                 api.assert_any_call("PATCH", "/repos/owner/unit/actions/variables/WISHLIST_ONLY",
                                     {"name": "WISHLIST_ONLY", "value": str(enabled).lower()})
-                self.assertTrue(api.call_args.args[1].endswith("/dispatches"))
+                api.assert_called_with("POST", "/repos/owner/unit/actions/workflows/daily.yml/dispatches",
+                                       {"ref": "main"})
+                self.assertEqual(actions_url, "https://github.com/owner/unit/actions/workflows/daily.yml")
+                self.assertEqual(dispatch_url, "https://api.github.com" + api.call_args.args[1])

@@ -10,6 +10,7 @@ from valshop.zhangwa import StopRedirect
 
 TEMPLATE = "hertaplus520/val-shop-notifier"
 DESTINATION = "val-shop-personal"
+GITHUB_API = "https://api.github.com"
 
 
 class GitHubError(RuntimeError):
@@ -66,7 +67,7 @@ class Setup:
         self.token = token
 
     def api(self, method, path, payload=None):
-        return send("https://api.github.com" + path, method, token=self.token, payload=payload)
+        return send(GITHUB_API + path, method, token=self.token, payload=payload)
 
     def repository(self):
         owner = self.api("GET", "/user")["login"]
@@ -160,5 +161,7 @@ class Setup:
                 time.sleep(2)
         if wf["state"] != "active":
             self.api("PUT", workflow + "/enable")
-        self.api("POST", workflow + "/dispatches", {"ref": branch})
-        return "https://github.com/" + path.removeprefix("/repos/") + "/actions/workflows/daily.yml"
+        dispatch = workflow + "/dispatches"
+        self.api("POST", dispatch, {"ref": branch})
+        actions_url = "https://github.com/" + workflow.removeprefix("/repos/")
+        return actions_url, GITHUB_API + dispatch

@@ -1,6 +1,6 @@
 # 国服无畏契约每日商店
 
-从模板生成自己的私有仓库后，每日任务会在北京时间 08:13 尝试查询、08:37 和 09:17 补跑，通过 GitHub Issue 提及仓库主人。到达时间取决于 GitHub 调度及个人通知设置。
+从模板生成自己的私有仓库后，可以用 cron-job.org 在北京时间 08:05 触发每日任务。GitHub Actions 在北京时间 09:17 保留一次兜底调度，同一期商店只发布一次每日 Issue。[准点触发设置教程](docs/punctual-cron.md)
 
 仓库 Secret `SHOP_LOGIN` 保存扫码登录态。仓库变量 `MODE` 可设为 `full` 或 `simple`。名称与点券价格取自掌瓦。图文 Issue 和 HTML 邮件共用每张皮肤已选定的图片 URL，优先按 UUID 或唯一中文全名匹配全球 CDN，未匹配时使用掌瓦原图。纯文本模式跳过图片目录。脱敏样本作为私有 Actions artifact 保留 30 天。
 
