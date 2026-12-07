@@ -92,7 +92,7 @@ def shop_message(sample, title, mode, sender, recipient, *, images=None, diary=(
         if card_bytes:
             html_part = message.get_body(preferencelist=("html",))
             html_part.add_related(card_bytes, maintype="image", subtype="png",
-                                  cid="<shop-card>", filename="shop-card.png")
+                                  cid="<shop-card>", filename="shop-card.png", disposition="inline")
     return message
 
 

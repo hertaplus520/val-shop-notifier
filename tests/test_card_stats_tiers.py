@@ -124,11 +124,13 @@ class TierStatsCardTests(unittest.TestCase):
             luck=["欧气统计", "今日评级：欧皇附体"], card_bytes=png_stub,
         )
         raw = msg.as_string()
-        self.assertIn("cid:shop-card", raw)
+        self.assertIn("Content-ID: <shop-card>", raw)
         self.assertIn("shop-card.png", raw)
         html_part = msg.get_body(preferencelist=("html",))
-        self.assertIn("品质", html_part.get_content())
-        self.assertIn("欧皇附体", html_part.get_content())
+        html_text = html_part.get_content()
+        self.assertIn("cid:shop-card", html_text)
+        self.assertIn("品质", html_text)
+        self.assertIn("欧皇附体", html_text)
 
     def test_render_shop_card_generates_valid_png(self):
         items = SAMPLE["data"][0]["list"]
