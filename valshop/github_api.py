@@ -133,7 +133,7 @@ class Setup:
         if not daily_group(shop).get("list"):
             raise RuntimeError("账号未返回每日商店商品")
         path, branch = self.repository()
-        login = {k: info[k] for k in ("wt", "user_id", "access_token", "openid", "third_type") if info.get(k)}
+        login = {k: info[k] for k in ("wt", "user_id", "access_token", "openid", "third_type", "uin") if info.get(k)}
         self.write_secrets(path, login, smtp)
         for name, value in (("MODE", mode), ("WISHLIST", wishlist.strip()),
                             ("WISHLIST_ONLY", "true" if wishlist_only else "false")):

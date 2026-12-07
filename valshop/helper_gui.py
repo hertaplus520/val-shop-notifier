@@ -25,24 +25,32 @@ def main():
     root.title("无畏契约商店 · 配置助手")
     panel = ttk.Frame(root, padding=18)
     panel.pack(fill="both", expand=True)
+    provider = tk.StringVar(value="wechat")
     mode = tk.StringVar(value="full")
     wishlist = tk.StringVar()
     wishlist_only = tk.BooleanVar(value=False)
-    status = tk.StringVar(value="请先授权 GitHub，再用绑定国服角色的微信扫码。")
+    status = tk.StringVar(value="请先授权 GitHub，再选择微信或 QQ 扫码。")
     code = tk.StringVar()
     stop = threading.Event()
     events = queue.Queue()
     session = {}
-    ttk.Label(panel, text="推送模式").grid(row=0, column=0, sticky="w")
-    ttk.Combobox(panel, values=("full", "simple"), textvariable=mode, state="readonly").grid(row=0, column=1)
-    ttk.Label(panel, text="心愿单（中英文逗号均可）").grid(row=1, column=0, sticky="w")
-    ttk.Entry(panel, textvariable=wishlist, width=38).grid(row=1, column=1)
-    ttk.Label(panel, text="例如：侦察力量 幻影,离子 狂徒").grid(row=2, column=1, sticky="w")
+
+    ttk.Label(panel, text="登录方式").grid(row=0, column=0, sticky="w")
+    provider_row = ttk.Frame(panel)
+    provider_row.grid(row=0, column=1, sticky="w")
+    ttk.Radiobutton(provider_row, text="微信", value="wechat", variable=provider).pack(side="left", padx=(0, 12))
+    ttk.Radiobutton(provider_row, text="QQ", value="qq", variable=provider).pack(side="left")
+
+    ttk.Label(panel, text="推送模式").grid(row=1, column=0, sticky="w")
+    ttk.Combobox(panel, values=("full", "simple"), textvariable=mode, state="readonly").grid(row=1, column=1)
+    ttk.Label(panel, text="心愿单（中英文逗号均可）").grid(row=2, column=0, sticky="w")
+    ttk.Entry(panel, textvariable=wishlist, width=38).grid(row=2, column=1)
+    ttk.Label(panel, text="例如：侦察力量 幻影,离子 狂徒").grid(row=3, column=1, sticky="w")
     ttk.Checkbutton(panel, text="仅在刷到心愿单皮肤时推送（免打扰）",
-                    variable=wishlist_only).grid(row=3, columnspan=2, sticky="w")
+                    variable=wishlist_only).grid(row=4, columnspan=2, sticky="w")
     smtp_enabled = tk.BooleanVar(value=False)
     smtp_panel = ttk.Frame(panel)
-    smtp_panel.grid(row=5, columnspan=2, sticky="ew")
+    smtp_panel.grid(row=6, columnspan=2, sticky="ew")
     smtp_panel.grid_remove()
     smtp_inputs = {}
     for row, (key, label) in enumerate((
@@ -54,7 +62,7 @@ def main():
         smtp_inputs[key] = field
     ttk.Checkbutton(panel, text="填写或更新可选 SMTP 设置", variable=smtp_enabled,
                     command=lambda: smtp_panel.grid() if smtp_enabled.get() else smtp_panel.grid_remove()
-                    ).grid(row=4, columnspan=2, sticky="w")
+                    ).grid(row=5, columnspan=2, sticky="w")
 
     def background(action, event):
         def run():
@@ -86,7 +94,7 @@ def main():
                 return
         scan_button.state(["disabled"])
         try:
-            account = local_login(root)
+            account = local_login(root, provider=provider.get())
         except Exception as exc:
             status.set(str(exc) if isinstance(exc, RuntimeError) else "扫码登录未完成。")
             scan_button.state(["!disabled"])
@@ -97,14 +105,14 @@ def main():
         background(lambda: session["setup"].configure(account, mode_value, wishes, smtp, wishlist_only=quiet), "done")
 
     start_button = ttk.Button(panel, text="授权 GitHub", command=start)
-    start_button.grid(row=6, column=0, pady=10)
-    scan_button = ttk.Button(panel, text="微信扫码并配置", command=scan, state="disabled")
-    scan_button.grid(row=6, column=1)
-    ttk.Label(panel, textvariable=status, wraplength=420).grid(row=7, columnspan=2, sticky="w")
-    ttk.Entry(panel, textvariable=code, state="readonly").grid(row=8, column=0, sticky="w")
+    start_button.grid(row=7, column=0, pady=10)
+    scan_button = ttk.Button(panel, text="扫码并配置", command=scan, state="disabled")
+    scan_button.grid(row=7, column=1)
+    ttk.Label(panel, textvariable=status, wraplength=420).grid(row=8, columnspan=2, sticky="w")
+    ttk.Entry(panel, textvariable=code, state="readonly").grid(row=9, column=0, sticky="w")
     link = ttk.Button(panel, text="打开 GitHub 授权页",
                       command=lambda: webbrowser.open("https://github.com/login/device"))
-    link.grid(row=8, column=1, pady=8)
+    link.grid(row=9, column=1, pady=8)
 
     punctual = ttk.Frame(panel)
     copy_button = ttk.Button(punctual, text="一键复制准点触发 URL")
@@ -128,7 +136,7 @@ def main():
                 session["setup"] = Setup(value)
                 code.set("")
                 link.state(["disabled"])
-                status.set("GitHub 授权成功。请点击「微信扫码并配置」。")
+                status.set("GitHub 授权成功。请选择微信或 QQ，然后点击「扫码并配置」。")
                 scan_button.state(["!disabled"])
             elif kind == "done":
                 actions_url, dispatch_url = value
@@ -137,7 +145,7 @@ def main():
                 link.configure(text="查看首次查询", command=lambda url=actions_url: webbrowser.open(url))
                 link.state(["!disabled"])
                 copy_button.configure(command=lambda url=dispatch_url: copy_dispatch_url(url))
-                punctual.grid(row=9, columnspan=2, pady=(4, 0), sticky="w")
+                punctual.grid(row=10, columnspan=2, pady=(4, 0), sticky="w")
             elif kind == "error":
                 code.set("")
                 status.set(value)

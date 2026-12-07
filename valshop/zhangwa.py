@@ -1,16 +1,19 @@
 import base64
+import gzip
 import hashlib
+from http.cookiejar import CookieJar
 import io
 import json
 import queue
+import random
 import re
 import secrets
 import ssl
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 
 
 MVAL = "https://app.mval.qq.com"
@@ -29,6 +32,31 @@ UA = ("mval/2.10062 Channel/3 Manufacturer/Redmi  Mozilla/5.0 "
       "(KHTML, like Gecko) Version/4.0 Chrome/110.0.5481.154 Mobile Safari/537.36")
 
 
+QQ_XLOGIN_URL = (
+    "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?pt_enable_pwd=1&appid=716027609"
+    "&pt_3rd_aid=102061775&daid=381&pt_skey_valid=0&style=35&force_qr=1"
+    "&autorefresh=1&s_url=http%3A%2F%2Fconnect.qq.com&refer_cgi=m_authorize"
+    "&ucheck=1&fall_to_wv=1&status_os=12&redirect_uri=auth%3A%2F%2Ftauth.qq.com%2F"
+    "&client_id=102061775&pf=openmobile_android&response_type=token&scope=all"
+    "&sdkp=a&sdkv=3.5.17.lite&sign=a6479455d3e49b597350f13f776a6288"
+    "&status_machine=MjMxMTdSSzY2Qw%3D%3D&switch=1&time=1763280194"
+    "&show_download_ui=true&h5sig=trobryxo8IPM0GaSQH12mowKG-CY65brFzkK7_-9EW4&loginty=6"
+)
+PTQR_SHOW_URL = "https://xui.ptlogin2.qq.com/ssl/ptqrshow"
+PTQR_LOGIN_URL = "https://xui.ptlogin2.qq.com/ssl/ptqrlogin"
+OPENMOBILE_REDIRECT_URL = "https://openmobile.qq.com/oauth2.0/m_get_redirect_url"
+QQ_LOGIN_BY_QQ_URL = MVAL + "/go/auth/login_by_qq?source_game_zone=agame&game_zone=agame"
+QQ_CALLBACK_URL = "http://connect.qq.com"
+
+QQ_XLOGIN_UA = (
+    "Mozilla/5.0 (Linux; Android 12; 23117RK66C Build/V417IR; wv) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 "
+    "Chrome/101.0.4951.61 Mobile Safari/537.36"
+)
+QQ_EMULATOR_UA = QQ_XLOGIN_UA + " tencent_game_emulator"
+QQ_MVAL_UA = "mval/2.4.0.10053 Channel/10068 Manufacturer/Redmi  " + QQ_XLOGIN_UA
+
+
 class StopRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -40,6 +68,12 @@ class LoginTimeout(RuntimeError):
 
 class LoginExpired(RuntimeError):
     pass
+
+
+def _decode_body(raw, headers):
+    if "gzip" in str(headers.get("Content-Encoding", "")).lower() and raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return raw
 
 
 def request(url, *, body=None, cookie=None, script=False, shop_headers=False):
@@ -57,7 +91,7 @@ def request(url, *, body=None, cookie=None, script=False, shop_headers=False):
     where = urlsplit(url).path
     try:
         with build_opener(StopRedirect()).open(req, timeout=45) as response:
-            raw = response.read().decode("utf-8")
+            raw = _decode_body(response.read(), response.headers).decode("utf-8")
     except HTTPError as exc:
         if shop_headers and exc.code == 401:
             raise LoginExpired("掌瓦商店返回 HTTP 401") from None
@@ -128,8 +162,291 @@ def exchange(code):
     return info
 
 
+def ptqrtoken(qrsig):
+    token = 0
+    for ch in qrsig:
+        token += (token << 5) + ord(ch)
+    return token & 2147483647
+
+
+def _cookie_value(jar, name):
+    for item in jar:
+        if item.name == name and item.value:
+            return item.value
+    return ""
+
+
+def _qq_open(opener, url, *, headers, data=None, allow_redirect_status=False):
+    req = Request(url, data=data, headers=headers)
+    where = urlsplit(url).path
+    try:
+        with opener.open(req, timeout=30) as response:
+            raw = _decode_body(response.read(), response.headers)
+            return response.status, response.headers, raw
+    except HTTPError as exc:
+        if allow_redirect_status and 300 <= exc.code < 400:
+            raw = _decode_body(exc.read(), exc.headers)
+            return exc.code, exc.headers, raw
+        raise RuntimeError(f"{where} HTTP {exc.code}") from None
+    except (OSError, URLError) as exc:
+        if isinstance(getattr(exc, "reason", exc), TimeoutError):
+            raise LoginTimeout(f"{where} 请求超时") from None
+        raise RuntimeError(f"{where} 连接失败（{type(getattr(exc, 'reason', exc)).__name__}）") from None
+
+
+def parse_ptui_cb(text):
+    match = re.search(r"ptuiCB\((.*)\)", text, re.S)
+    if not match:
+        return None
+    parts = [m[1] if m[1] is not None else m[2]
+             for m in re.finditer(r"'([^']*)'|\"([^\"]*)\"", match[1])]
+    if len(parts) < 5:
+        return None
+    return parts[0], parts[2], parts[4]
+
+
+def extract_qq_tokens(text):
+    if not text:
+        return "", ""
+    normalized = text.replace(r"\/", "/")
+    queue_urls = [m[0] for m in re.finditer(r"""(?:auth|https?)://[^'"\s\\}]+""", normalized)]
+    if not queue_urls:
+        queue_urls.append(normalized)
+    seen = set()
+    openid = ""
+    access_token = ""
+    nested_keys = ("u1", "url", "jump_url", "redirect_uri", "redirect_url",
+                   "target_url", "s_url", "f_url", "qtarget", "jump", "ru")
+    while queue_urls:
+        current = queue_urls.pop(0)
+        if not current or current in seen:
+            continue
+        seen.add(current)
+        decoded = unquote(current)
+        if decoded != current:
+            queue_urls.append(decoded)
+        parsed = urlsplit(current)
+        for chunk in (parsed.query, parsed.fragment):
+            if not chunk:
+                continue
+            params = parse_qs(chunk, keep_blank_values=False)
+            if not openid and params.get("openid"):
+                openid = params["openid"][0]
+            if not access_token and params.get("access_token"):
+                access_token = params["access_token"][0]
+            for key in nested_keys:
+                for val in params.get(key, ()):
+                    if val not in seen:
+                        queue_urls.append(val)
+        if not openid and (m := re.search(r"(?:^|[?&#])openid=([^&#'\"\s]+)", current)):
+            openid = unquote(m[1])
+        if not access_token and (m := re.search(r"(?:^|[?&#])access_token=([^&#'\"\s]+)", current)):
+            access_token = unquote(m[1])
+        if openid and access_token:
+            return openid, access_token
+    return openid, access_token
+
+
+def _collect_keystrs(urls, jar):
+    keys = []
+    param_names = ("redirect_uri_key", "keystr", "key", "uikey", "superkey", "supertoken")
+    for url in urls:
+        if not url:
+            continue
+        for candidate in (url, unquote(url)):
+            parsed = urlsplit(candidate)
+            for chunk in (parsed.query, parsed.fragment):
+                params = parse_qs(chunk, keep_blank_values=False)
+                for name in param_names:
+                    for val in params.get(name, ()):
+                        if val and val not in keys:
+                            keys.append(val)
+    for item in jar:
+        if item.name in param_names and item.value and item.value not in keys:
+            keys.append(item.value)
+    return keys
+
+
+def make_qq_qr():
+    jar = CookieJar()
+    opener = build_opener(HTTPCookieProcessor(jar), StopRedirect())
+    xlogin_headers = {
+        "User-Agent": QQ_XLOGIN_UA,
+        "Referer": "https://openmobile.qq.com/",
+        "X-Requested-With": "com.tencent.apps.valorant",
+        "Cookie": "accountType=5; clientType=9",
+    }
+    _, _, raw_html = _qq_open(opener, QQ_XLOGIN_URL, headers=xlogin_headers)
+    html = raw_html.decode("utf-8", errors="ignore")
+    sig_match = re.search(r"""g_login_sig\s*=\s*(?:encodeURIComponent\()?['"]([^'"]+)['"]""", html)
+    login_sig = sig_match[1] if sig_match else _cookie_value(jar, "pt_login_sig")
+    ver_match = re.search(r"/monorepo/([^/]+)/ptlogin/js/", html)
+    jsver = ver_match[1] if ver_match else "28d22679"
+    aegis_uid = _cookie_value(jar, "__aegis_uid")
+    if not aegis_uid:
+        sip, cip = _cookie_value(jar, "pt_serverip"), _cookie_value(jar, "pt_clientip")
+        if sip and cip:
+            aegis_uid = f"{sip}-{cip}-4458"
+    tid = _cookie_value(jar, "idt") or str(int(time.time()))
+    openlogin = urlencode({
+        "tid": tid,
+        "auth_time": str(int(time.time() * 1000)),
+        "openapi": "1011",
+        "page_type": "1",
+        "has_auth": "1",
+        "update_auth": "1",
+    })
+    qr_params = {
+        "s": "8",
+        "e": "0",
+        "appid": "716027609",
+        "type": "0",
+        "t": str(random.random()),
+        "u1": QQ_CALLBACK_URL,
+        "daid": "381",
+        "pt_3rd_aid": "102061775",
+    }
+    qr_headers = {
+        "User-Agent": QQ_XLOGIN_UA,
+        "Referer": QQ_XLOGIN_URL,
+        "X-Requested-With": "com.tencent.apps.valorant",
+    }
+    _, _, qr_bytes = _qq_open(opener, PTQR_SHOW_URL + "?" + urlencode(qr_params), headers=qr_headers)
+    qrsig = _cookie_value(jar, "qrsig")
+    if not qr_bytes or not qrsig:
+        raise RuntimeError("QQ 未签发二维码或缺少 qrsig")
+    session = {
+        "opener": opener,
+        "jar": jar,
+        "qrsig": qrsig,
+        "login_sig": login_sig,
+        "jsver": jsver,
+        "aegis_uid": aegis_uid,
+        "openlogin": openlogin,
+    }
+    return session, qr_bytes
+
+
+def wait_for_qq_tokens(session, stop):
+    opener, jar = session["opener"], session["jar"]
+    token = ptqrtoken(session["qrsig"])
+    poll_headers = {
+        "User-Agent": QQ_EMULATOR_UA,
+        "Referer": QQ_XLOGIN_URL,
+        "X-Requested-With": "com.tencent.apps.valorant",
+    }
+    deadline = time.monotonic() + 120
+    while not stop.is_set() and time.monotonic() < deadline:
+        params = {
+            "u1": QQ_CALLBACK_URL,
+            "from_ui": "1",
+            "type": "1",
+            "ptlang": "2052",
+            "ptqrtoken": str(token),
+            "daid": "381",
+            "aid": "716027609",
+            "pt_3rd_aid": "102061775",
+            "pt_openlogin_data": session["openlogin"],
+            "device": "2",
+            "ptopt": "1",
+            "pt_uistyle": "35",
+            "jsver": session["jsver"],
+            "r": str(random.random()),
+        }
+        if session.get("login_sig"):
+            params["login_sig"] = session["login_sig"]
+        if session.get("aegis_uid"):
+            params["aegis_uid"] = session["aegis_uid"]
+        try:
+            _, _, raw = _qq_open(opener, PTQR_LOGIN_URL + "?" + urlencode(params), headers=poll_headers)
+        except LoginTimeout:
+            stop.wait(2)
+            continue
+        text = raw.decode("utf-8", errors="ignore")
+        if re.search(r"滑块|人机验证|captcha", text, re.I):
+            raise RuntimeError("QQ 登录状态校验涉及人机验证，已停止")
+        parsed = parse_ptui_cb(text)
+        if not parsed:
+            raise RuntimeError("QQ 登录返回异常响应")
+        code, redirect_url, _ = parsed
+        if code in ("66", "67"):
+            stop.wait(2)
+            continue
+        if code == "65":
+            return None
+        if code != "0":
+            raise RuntimeError("QQ 登录已取消或返回异常状态")
+        openid, access_token = extract_qq_tokens(redirect_url)
+        if openid and access_token:
+            return openid, access_token
+        extra_urls = [redirect_url]
+        if "check_sig" in redirect_url:
+            _, hdrs, sig_raw = _qq_open(
+                opener, redirect_url, headers={"User-Agent": QQ_EMULATOR_UA}, allow_redirect_status=True
+            )
+            loc = hdrs.get("Location") or ""
+            sig_body = sig_raw.decode("utf-8", errors="ignore")
+            for candidate in (loc, sig_body):
+                extra_urls.append(candidate)
+                openid, access_token = extract_qq_tokens(candidate)
+                if openid and access_token:
+                    return openid, access_token
+        for keystr in _collect_keystrs(extra_urls, jar):
+            cb_url = OPENMOBILE_REDIRECT_URL + "?" + urlencode({"keystr": keystr})
+            cb_headers = {"User-Agent": QQ_EMULATOR_UA, "Referer": "https://imgcache.qq.com/"}
+            _, _, cb_raw = _qq_open(opener, cb_url, headers=cb_headers)
+            cb_text = cb_raw.decode("utf-8", errors="ignore")
+            openid, access_token = extract_qq_tokens(cb_text)
+            if openid and access_token:
+                return openid, access_token
+        raise RuntimeError("QQ 扫码已确认，但未获取到授权令牌")
+    return None
+
+
+def exchange_qq(openid, access_token):
+    body = {
+        "clienttype": 9,
+        "config_params": {"client_dev_name": "23117RK66C", "lang_type": 0},
+        "login_info": {
+            "appid": 102061775,
+            "openid": openid,
+            "qq_info_type": 5,
+            "sig": access_token,
+            "uin": 0,
+        },
+        "mappid": 10200,
+        "mcode": "132f0a77d34402abc8463d60100011d19b0e",
+        "source_game_zone": "agame",
+        "game_zone": "agame",
+    }
+    headers = {
+        "Cookie": "clientType=9; openid=null; access_token=null;",
+        "User-Agent": QQ_MVAL_UA,
+        "Content-Type": "application/json",
+        "Accept-Encoding": "gzip",
+    }
+    opener = build_opener(StopRedirect())
+    _, _, raw = _qq_open(opener, QQ_LOGIN_BY_QQ_URL, headers=headers, data=json.dumps(body).encode())
+    text = raw.decode("utf-8", errors="ignore")
+    if re.search(r"captcha|滑块|验证码|人机验证", text, re.I):
+        raise RuntimeError("掌瓦 QQ 登录涉及人机验证，已停止")
+    try:
+        reply = json.loads(text)
+    except ValueError:
+        raise RuntimeError("掌瓦 QQ 登录未返回预期的 JSON") from None
+    info = (reply.get("data") or {}).get("login_info") or {}
+    if (reply.get("result") not in (None, 0) or info.get("result") not in (None, 0)
+            or not info.get("wt") or not info.get("user_id")):
+        raise RuntimeError("掌瓦未返回有效 QQ 登录态")
+    info.setdefault("openid", openid)
+    info.setdefault("access_token", access_token)
+    info["third_type"] = info.get("third_type") or "qc"
+    return info
+
+
 def login_cookie(info):
-    fields = dict(clientType=9, uin="o0", appid=102061775, acctype=info.get("third_type") or "wx",
+    uin = info.get("uin") or 0
+    fields = dict(clientType=9, uin=f"o{uin}", appid=102061775, acctype=info.get("third_type") or "wx",
                   openid=info.get("openid") or "null", access_token=info.get("access_token") or "null",
                   userId=info["user_id"], accountType=5, tid=info["wt"])
     fields.update({k: info[k] for k in ("ctt", "sk") if info.get(k)})
@@ -150,15 +467,17 @@ def check_shop(reply):
         raise RuntimeError(f"掌瓦商店返回业务错误码 {reply['result']}")
 
 
-def local_login(parent=None):
+def local_login(parent=None, provider="wechat"):
     import tkinter as tk
     from PIL import Image, ImageTk
 
+    is_qq = provider == "qq"
+    label = "QQ" if is_qq else "微信"
     stop = threading.Event()
     messages = queue.SimpleQueue()
     window = tk.Toplevel(parent) if parent is not None else tk.Tk()
-    window.title("掌上无畏契约 · 微信扫码登录")
-    caption = tk.Label(window, text="正在向微信申请二维码…", padx=24, pady=12)
+    window.title(f"掌上无畏契约 · {label}扫码登录")
+    caption = tk.Label(window, text=f"正在向{label}申请二维码…", padx=24, pady=12)
     caption.pack()
     picture = tk.Label(window)
     picture.pack()
@@ -167,17 +486,18 @@ def local_login(parent=None):
         try:
             while not stop.is_set():
                 try:
-                    uuid, qr = make_qr()
+                    token_or_session, qr = make_qq_qr() if is_qq else make_qr()
                 except LoginTimeout:
                     messages.put(("status", "申请二维码超时，稍后重试…"))
                     stop.wait(3)
                     continue
                 messages.put(("qr", qr))
-                code = wait_for_code(uuid, stop)
+                result = (wait_for_qq_tokens(token_or_session, stop) if is_qq
+                          else wait_for_code(token_or_session, stop))
                 if stop.is_set():
                     return
-                if code:
-                    messages.put(("done", code))
+                if result:
+                    messages.put(("done", result))
                     return
                 messages.put(("status", "二维码已过期，正在刷新…"))
         except Exception as exc:
@@ -194,9 +514,11 @@ def local_login(parent=None):
                 return
             if kind == "qr":
                 with Image.open(io.BytesIO(value)) as img:
+                    if img.width < 240:
+                        img = img.resize((280, 280), Image.NEAREST)
                     picture.image = ImageTk.PhotoImage(img, master=window)
                 picture.configure(image=picture.image)
-                caption.configure(text="请用绑定国服角色的微信扫码，在手机上确认登录。")
+                caption.configure(text=f"请用绑定国服角色的{label}扫码，在手机上确认登录。")
                 print("二维码已显示，正在等待手机确认。", flush=True)
             else:
                 picture.configure(image="")
@@ -214,4 +536,7 @@ def local_login(parent=None):
         raise outcome["error"]
     if "done" not in outcome:
         raise RuntimeError("已关闭扫码窗口")
+    if is_qq:
+        openid, access_token = outcome["done"]
+        return exchange_qq(openid, access_token)
     return exchange(outcome["done"])
