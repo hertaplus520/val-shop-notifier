@@ -1,5 +1,6 @@
 """Rolling 30-day luck statistics persisted to state/luck_stats.json."""
 import base64
+from datetime import date, timedelta
 import json
 import os
 
@@ -27,14 +28,23 @@ def rate_today(prices, tiers):
     return badge, avg, high_count, top_count
 
 
-def advance(previous, day, items, tiers, *, max_days=30):
+def advance(previous, day, items, tiers, *, window_days=30):
     today = day.isoformat()
+    cutoff = day - timedelta(days=window_days - 1)
     raw_days = dict((previous or {}).get("days") or {})
     today_prices = [int(price(item.get("rmb_price"))) for item in items]
     today_tiers = [tiers[i] if i < len(tiers) else "" for i in range(len(items))]
     raw_days[today] = {"prices": today_prices, "tiers": today_tiers}
-    kept_keys = sorted(raw_days)[-max_days:]
-    days = {k: raw_days[k] for k in kept_keys}
+    days = {}
+    for key in sorted(raw_days):
+        try:
+            parsed = date.fromisoformat(key)
+        except ValueError:
+            continue
+        if cutoff <= parsed <= day:
+            entry = raw_days[key]
+            if isinstance(entry, dict) and isinstance(entry.get("prices"), list):
+                days[key] = entry
     updated = {"days": days}
 
     badge, today_avg, today_high, today_top = rate_today(today_prices, today_tiers)
@@ -55,7 +65,7 @@ def advance(previous, day, items, tiers, *, max_days=30):
             today_detail += f"，含传奇/终极 {today_top} 把"
     today_detail += "）"
 
-    history_detail = f"近 {total_days} 天统计：共 {total_skins} 把皮肤，均价 {overall_avg} 点券"
+    history_detail = f"近 {window_days} 天统计（已记录 {total_days} 天，共 {total_skins} 把皮肤）：均价 {overall_avg} 点券"
     if known_tiers:
         history_detail += f"，尊享及以上占比 {high_pct}%（传奇/终极 {top_total} 把）"
 
@@ -85,6 +95,8 @@ def record(day, items, tiers):
         try:
             file = send(url, "GET", token=token)
             previous = json.loads(base64.b64decode(file["content"]))
+            if not isinstance(previous, dict) or not isinstance(previous.get("days", {}), dict):
+                raise ValueError("luck_stats.json 格式异常")
             sha = file["sha"]
         except GitHubError as exc:
             if exc.status != 404:

@@ -10,7 +10,7 @@ import sys
 from valshop.card import render_shop_card, upload_latest_card
 from valshop.icons import load_lookup
 from valshop.render import daily_items, render, sanitize, shop_images, shop_tiers, suspect
-from valshop.stats import record as record_luck
+from valshop.stats import advance as advance_luck, record as record_luck
 from valshop.wishlist import match_wishes, record
 from valshop.zhangwa import LoginExpired, check_shop, fetch_shop
 
@@ -64,6 +64,15 @@ def expired(issues, owner):
                            "body": f"@{owner}\n\n请在本机重新扫码登录掌瓦。"})
 
 
+def _safe_record_luck(shop_date, items, tiers):
+    try:
+        return record_luck(shop_date, items, tiers)
+    except Exception as exc:
+        print(f"::warning::欧气统计读写跳过（{type(exc).__name__}），本次仅展示今日评级，不影响每日推送。")
+        _, fallback = advance_luck({}, shop_date, items, tiers)
+        return {"badge": fallback["badge"], "lines": fallback["lines"][:2]}
+
+
 def prepare(directory, owner):
     # The shop rolls over at 08:00 Beijing time, which is midnight UTC.
     shop_date = datetime.now(timezone.utc).date()
@@ -96,22 +105,27 @@ def prepare(directory, owner):
     diary = record(wishes, shop_date)
     quiet = os.getenv("WISHLIST_ONLY", "").strip().lower() == "true"
     if quiet and wishes and not any(skin for _, skin in wishes.values()) and not suspect(sample):
-        record_luck(shop_date, items, shop_tiers(items, None))
+        _safe_record_luck(shop_date, items, shop_tiers(items, None))
         print("免打扰：今日未命中心愿单，已记录蹲皮进度与欧气统计，跳过每日 Issue 和 SMTP。")
         return
     lookup = load_lookup() if mode == "full" else None
     images = shop_images(items, lookup) if mode == "full" else []
     tiers = shop_tiers(items, getattr(lookup, "tier", None))
-    luck = record_luck(shop_date, items, tiers)
+    luck = _safe_record_luck(shop_date, items, tiers)
     card_url = None
-    if mode == "full" and (os.environ.get("GITHUB_REPOSITORY") or os.environ.get("VALSHOP_RENDER_CARD")):
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    if mode == "full" and (repo or os.environ.get("VALSHOP_RENDER_CARD")):
         card_path = directory / "shop-card.png"
         try:
             render_shop_card(card_path, shop_date, items, images, tiers,
                              wishes=wishes, luck=luck, diary=diary)
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
                 print("card=true", file=out)
-            card_url = upload_latest_card(card_path, shop_date)
+            if os.getenv("SAVE_CARD_TO_REPO", "").strip().lower() == "true":
+                card_url = upload_latest_card(card_path, shop_date)
+            if not card_url and repo and run_id:
+                card_url = f"https://github.com/{repo}/actions/runs/{run_id}#artifacts"
         except Exception as exc:
             print(f"::warning::商店卡片长图生成或上传跳过（{type(exc).__name__}），不影响每日推送。")
     title, body = render(sample, shop_date, owner, mode, wishes, images=images,

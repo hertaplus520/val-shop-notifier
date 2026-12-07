@@ -21,6 +21,8 @@ jobs:
           persist-credentials: false
       - name: 安装卡片渲染依赖
         if: vars.MODE != 'simple'
+        continue-on-error: true
+        timeout-minutes: 2
         run: |
           python3 -m pip install --quiet "Pillow>=10,<14"
           sudo apt-get update -qq
@@ -33,23 +35,8 @@ jobs:
           MODE: ${{ vars.MODE }}
           WISHLIST: ${{ vars.WISHLIST }}
           WISHLIST_ONLY: ${{ vars.WISHLIST_ONLY || 'false' }}
+          SAVE_CARD_TO_REPO: ${{ vars.SAVE_CARD_TO_REPO || 'false' }}
         run: python3 -B -m valshop.run_daily prepare
-      - name: 保存脱敏样本
-        if: always() && steps.prepare.outputs.sample == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: shop-sample-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/valshop-daily/shop.json
-          retention-days: 30
-          if-no-files-found: error
-      - name: 保存商店卡片长图
-        if: always() && steps.prepare.outputs.card == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: shop-card-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/valshop-daily/shop-card.png
-          retention-days: 30
-          if-no-files-found: error
       - name: 发布 Issue
         id: publication
         if: success() && steps.prepare.outputs.publish == 'true'
@@ -68,3 +55,21 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
         run: python3 -B -m valshop.mail
+      - name: 保存脱敏样本
+        if: always() && steps.prepare.outputs.sample == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: shop-sample-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/valshop-daily/shop.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: 保存商店卡片长图
+        if: always() && steps.prepare.outputs.card == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: shop-card-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/valshop-daily/shop-card.png
+          retention-days: 30
+          if-no-files-found: error

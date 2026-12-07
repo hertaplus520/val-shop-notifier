@@ -27,10 +27,25 @@ def picture(value):
     return "https://game.gtimg.cn" + url.path
 
 
+def md_escape(text):
+    """Escape GitHub Markdown syntax and neutralize @mentions in untrusted text."""
+    escaped = html.escape(str(text)).replace("\r", " ").replace("\n", " ")
+    for ch in ("\\", "`", "[", "]", "(", ")", "|", "*", "_", "~"):
+        escaped = escaped.replace(ch, "\\" + ch)
+    return escaped.replace("@", "@\u200b")
+
+
 def sanitize(raw, info):
     """Retain containers and shop fields. Unknown scalar values are redacted."""
     private = {str(info[k]) for k in ("user_id", "wt", "ct", "access_token", "openid")
                if info.get(k)}
+    raw_uin = info.get("uin")
+    if raw_uin is not None:
+        uin_str = str(raw_uin).strip().lstrip("oO")
+        if uin_str and uin_str != "0":
+            private.add(uin_str)
+            private.add("o" + uin_str)
+
     def clean(value, key=""):
         if isinstance(value, dict):
             out = {}
@@ -140,10 +155,9 @@ def render(sample, day, owner, mode, wishlist, *, icon_lookup=None, images=None,
         else:
             rows.extend(["| 图片 | 皮肤 | 价格 |", "|---|---|---:|"])
     for index, item in enumerate(items):
-        name = item.get("goods_name")
         cost = price(item.get("rmb_price"))
-        name = html.escape(name).replace("|", "\\|").replace("\n", " ")
-        tier = html.escape(tier_list[index]) if index < len(tier_list) and tier_list[index] else ""
+        name = md_escape(item.get("goods_name"))
+        tier = md_escape(tier_list[index]) if index < len(tier_list) and tier_list[index] else ""
         if mode == "simple":
             suffix = f"（{tier}）" if tier else ""
             rows.append(f"- {name}{suffix}：{cost} 点券")
@@ -155,13 +169,13 @@ def render(sample, day, owner, mode, wishlist, *, icon_lookup=None, images=None,
             else:
                 rows.append(f"| {image} | {name} | {cost} 点券 |")
     if card_url:
-        rows.extend(["", f"[查看/保存今日商店卡片长图]({card_url})"])
+        rows.extend(["", f"[查看/下载今日商店卡片长图]({card_url})"])
     if suspect(sample):
         rows.extend(["", "检测到疑似夜市数据，已保存样本"])
     if luck:
-        rows.extend(["", "  \n".join(html.escape(line) for line in luck)])
+        rows.extend(["", "  \n".join(md_escape(line) for line in luck)])
     if diary:
-        rows.extend(["", "  \n".join(html.escape(line) for line in diary)])
+        rows.extend(["", "  \n".join(md_escape(line) for line in diary)])
     hit = any(skin for _, skin in wishes.values())
     title = ("【心愿单命中】" if hit else "") + f"【每日商店】{day}"
     return title, "\n".join(rows)

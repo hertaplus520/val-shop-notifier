@@ -377,6 +377,18 @@ def make_qq_qr():
     return session, qr_bytes
 
 
+QQ_CHECK_SIG_HOSTS = frozenset({"ptlogin2.qq.com", "ssl.ptlogin2.qq.com", "xui.ptlogin2.qq.com"})
+
+
+def is_allowed_check_sig_url(url):
+    if not isinstance(url, str):
+        return False
+    parsed = urlsplit(url)
+    return (parsed.scheme == "https"
+            and parsed.netloc.lower() in QQ_CHECK_SIG_HOSTS
+            and parsed.path == "/check_sig")
+
+
 def wait_for_qq_tokens(session, stop):
     opener, jar = session["opener"], session["jar"]
     token = ptqrtoken(session["qrsig"])
@@ -429,12 +441,13 @@ def wait_for_qq_tokens(session, stop):
         if code == "68":
             raise RuntimeError("QQ 扫码已取消")
         if code != "0":
-            raise RuntimeError(f"QQ 登录返回异常状态（code={code}：{msg or '未知错误'}）")
+            safe_code = code if code.isdigit() else "unknown"
+            raise RuntimeError(f"QQ 登录返回异常状态（code={safe_code}）")
         openid, access_token = extract_qq_tokens(redirect_url)
         if openid and access_token:
             return openid, access_token
         extra_urls = [redirect_url]
-        if "check_sig" in redirect_url:
+        if is_allowed_check_sig_url(redirect_url):
             _, hdrs, sig_raw = _qq_open(
                 opener, redirect_url, headers={"User-Agent": QQ_EMULATOR_UA}, allow_redirect_status=True
             )

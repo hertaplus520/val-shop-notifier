@@ -5,13 +5,17 @@ import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener
 
 from valshop.github_api import GitHubError, send
 from valshop.icons import TIER_COLORS
 from valshop.render import price
+from valshop.zhangwa import StopRedirect
 
 ALLOWED_IMAGE_HOSTS = frozenset({"media.valorant-api.com", "game.gtimg.cn"})
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_IMAGE_PIXELS = 4096 * 4096
+
 FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -52,10 +56,15 @@ def _fetch_image(url):
         return None
     try:
         req = Request(url, headers={"User-Agent": "val-shop-notifier"})
-        with urlopen(req, timeout=10) as resp:
-            data = resp.read(4 * 1024 * 1024)
+        # Reject 3xx redirects so allowlisted CDN hosts cannot redirect to non-allowlisted origins.
+        with build_opener(StopRedirect()).open(req, timeout=10) as resp:
+            data = resp.read(MAX_IMAGE_BYTES + 1)
+        if len(data) > MAX_IMAGE_BYTES:
+            return None
         from PIL import Image
         with Image.open(io.BytesIO(data)) as img:
+            if img.width <= 0 or img.height <= 0 or img.width * img.height > MAX_IMAGE_PIXELS:
+                return None
             return img.convert("RGBA")
     except Exception:
         return None
@@ -187,7 +196,7 @@ def render_shop_card(output_path, day, items, images, tiers, *, wishes=None, luc
     else:
         foot_y = y + 6
 
-    draw.text((pad, foot_y), "无畏契约国服每日商店 · 无账号隐私信息，可直接转发分享", fill="#64748b", font=f_foot)
+    draw.text((pad, foot_y), "无畏契约国服每日商店 · 不含账号凭证，分享前请确认心愿单内容", fill="#64748b", font=f_foot)
 
     out = Path(output_path)
     canvas.convert("RGB").save(out, format="PNG", optimize=True)
@@ -195,7 +204,7 @@ def render_shop_card(output_path, day, items, images, tiers, *, wishes=None, luc
 
 
 def upload_latest_card(card_path, day):
-    """Commit state/latest_shop.png to the private repo and return its GitHub blob URL."""
+    """Optionally commit state/latest_shop.png and return an immutable commit blob URL."""
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     token = os.environ.get("GH_TOKEN", "")
     if not repo or not token:
@@ -214,8 +223,11 @@ def upload_latest_card(card_path, day):
         if sha:
             payload["sha"] = sha
         try:
-            send(url, "PUT", token=token, payload=payload)
-            return f"https://github.com/{repo}/blob/main/state/latest_shop.png"
+            reply = send(url, "PUT", token=token, payload=payload)
+            commit_sha = ((reply or {}).get("commit") or {}).get("sha")
+            if commit_sha:
+                return f"https://github.com/{repo}/blob/{commit_sha}/state/latest_shop.png"
+            return None
         except GitHubError as exc:
             if exc.status not in (409, 422) or attempt == 2:
                 raise
