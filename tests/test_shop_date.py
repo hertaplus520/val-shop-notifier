@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from valshop import run_daily as daily
 
@@ -62,3 +62,34 @@ class ShopDateTests(unittest.TestCase):
             self.assertEqual([call.args[1] for call in tracker.call_args_list],
                              [date(2099, 1, 1), date(2099, 1, 2)])
         self.assertEqual([issue["state"] for issue in issues], ["closed", "open"])
+
+    def test_publish_closes_every_older_open_daily_issue(self):
+        def history(number, title, state="open", author="github-actions[bot]", label="daily-shop"):
+            return dict(number=number, title=title, state=state,
+                        user={"login": author}, labels=[{"name": label}])
+
+        issues = [
+            history(1, "【每日商店】2098-12-20"),
+            history(2, "【心愿单命中】【每日商店】2098-12-28"),
+            history(3, "【每日商店】2098-12-30", state="closed"),
+            history(4, "【每日商店】2098-12-30", author="owner"),
+            history(5, "掌瓦登录已过期", label="login-expired"),
+            dict(history(6, "【每日商店】2098-12-30"), pull_request={}),
+            history(8, "【每日商店】2099-01-02"),
+        ]
+        prepared = dict(title="【每日商店】2099-01-01", body="每日商店", day="2099-01-01")
+        created = dict(number=7, html_url="https://example.invalid/issue")
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()):
+            directory = Path(temp)
+            (directory / "issue.json").write_text(json.dumps(prepared), encoding="utf8")
+            with patch.dict(os.environ, GITHUB_OUTPUT=str(directory / "output")), \
+                 patch.object(daily, "ensure_label"), patch.object(daily, "api") as api:
+                api.side_effect = [issues, created, None, None]
+                daily.publish(directory)
+
+        self.assertEqual(api.call_args_list, [
+            call("GET", "issues?labels=daily-shop&state=all&per_page=100", pages=True),
+            call("POST", "issues", dict(title=prepared["title"], body=prepared["body"], labels=["daily-shop"])),
+            call("PATCH", "issues/1", {"state": "closed"}),
+            call("PATCH", "issues/2", {"state": "closed"}),
+        ])

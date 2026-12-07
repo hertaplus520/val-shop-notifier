@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -33,7 +32,8 @@ DAILY_LABEL = "daily-shop"
 
 def list_issues(label):
     return [i for i in api("GET", f"issues?labels={label}&state=all&per_page=100", pages=True)
-            if "pull_request" not in i and i["user"]["login"] == "github-actions[bot]"]
+            if "pull_request" not in i and i["user"]["login"] == "github-actions[bot]"
+            and any(entry["name"] == label for entry in i["labels"])]
 
 
 def daily_issue(issues, day):
@@ -41,15 +41,10 @@ def daily_issue(issues, day):
     return next((i for i in issues if i["title"] in titles), None)
 
 
-def close_previous(issues, day):
-    dated = []
+def close_older_open_issues(issues, current_number):
     for issue in issues:
-        match = re.fullmatch(r"(?:【心愿单命中】)?【每日商店】(\d{4}-\d{2}-\d{2})", issue["title"])
-        if match and match[1] < day.isoformat():
-            dated.append((match[1], issue))
-    previous = max(dated, key=lambda entry: entry[0])[1] if dated else None
-    if previous and previous["state"] == "open":
-        api("PATCH", f"issues/{previous['number']}", {"state": "closed"})
+        if issue["state"] == "open" and issue["number"] < current_number:
+            api("PATCH", f"issues/{issue['number']}", {"state": "closed"})
 
 
 def ensure_label(name, color):
@@ -71,8 +66,9 @@ def prepare(directory, owner):
     # The shop rolls over at 08:00 Beijing time, which is midnight UTC.
     shop_date = datetime.now(timezone.utc).date()
     issues = list_issues(DAILY_LABEL)
-    if daily_issue(issues, shop_date):
-        close_previous(issues, shop_date)
+    current = daily_issue(issues, shop_date)
+    if current:
+        close_older_open_issues(issues, current["number"])
         print("当天 Issue 已存在")
         return
     info = json.loads(os.environ.pop("SHOP_LOGIN"))
@@ -113,13 +109,14 @@ def publish(directory):
     issue = json.loads((directory / "issue.json").read_text(encoding="utf8"))
     day = date.fromisoformat(issue.pop("day"))
     issues = list_issues(DAILY_LABEL)
-    if not daily_issue(issues, day):
+    current = daily_issue(issues, day)
+    if not current:
         ensure_label(DAILY_LABEL, "1d76db")
-        created = api("POST", "issues", dict(title=issue["title"], body=issue["body"], labels=[DAILY_LABEL]))
-        print("已创建", created["html_url"])
+        current = api("POST", "issues", dict(title=issue["title"], body=issue["body"], labels=[DAILY_LABEL]))
+        print("已创建", current["html_url"])
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
             print("created=true", file=out)
-    close_previous(issues, day)
+    close_older_open_issues(issues, current["number"])
 
 
 if __name__ == "__main__":

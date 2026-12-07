@@ -147,14 +147,6 @@ class DailyWishlistTests(unittest.TestCase):
         tracked.assert_not_called()
         lookup.assert_not_called()
 
-    def test_closes_previous_daily_across_quiet_days(self):
-        issues = [dict(title="【每日商店】2098-12-20", state="open", number=1),
-                  dict(title="【心愿单命中】【每日商店】2098-12-28", state="open", number=2),
-                  dict(title="掌瓦登录已过期", state="open", number=3)]
-        with patch.object(run_daily, "api") as api:
-            run_daily.close_previous(issues, DAY)
-            api.assert_called_once_with("PATCH", "issues/2", {"state": "closed"})
-
     def test_helper_writes_variable_before_dispatch(self):
         setup = Setup(None)
         for enabled in (False, True):

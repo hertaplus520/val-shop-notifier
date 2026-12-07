@@ -97,7 +97,7 @@ class OptionalMailTests(unittest.TestCase):
     def test_publish_survives_mail_failure_and_redacts_server_response(self):
         output = self.directory / "outputs"
         with patch.dict(os.environ, GITHUB_OUTPUT=str(output)), patch.object(run_daily, "api") as api:
-            api.side_effect = [[], [{"name": "daily-shop"}], {"html_url": "https://example.invalid/issue"}]
+            api.side_effect = [[], [{"name": "daily-shop"}], {"number": 1, "html_url": "https://example.invalid/issue"}]
             run_daily.publish(self.directory)
             self.assertEqual(api.call_args.args[:2], ("POST", "issues"))
         self.assertEqual(output.read_text(encoding="utf8").strip(), "created=true")
@@ -111,7 +111,8 @@ class OptionalMailTests(unittest.TestCase):
         self.assertNotIn(self.config["SMTP_PASS"], log.getvalue())
 
     def test_existing_issue_does_not_enable_smtp_step(self):
-        existing = dict(self.issue, user={"login": "github-actions[bot]"}, number=1, state="closed")
+        existing = dict(self.issue, user={"login": "github-actions[bot]"}, number=1, state="closed",
+                        labels=[{"name": "daily-shop"}])
         output = self.directory / "outputs"
         with patch.dict(os.environ, GITHUB_OUTPUT=str(output)), patch.object(run_daily, "api", return_value=[existing]) as api:
             run_daily.publish(self.directory)
