@@ -267,11 +267,69 @@ def _collect_keystrs(urls, jar):
     return keys
 
 
+def _extract_jsver(html):
+    for pattern in (
+        r"/monorepo/([0-9A-Za-z]+)/ptlogin/js/login_10\.js",
+        r"/monorepo/([0-9A-Za-z]+)/ptlogin/js/",
+        r"https://qq-web\.cdn-go\.cn/monorepo/([0-9A-Za-z]+)",
+    ):
+        if m := re.search(pattern, html or ""):
+            return m[1]
+    return "28d22679"
+
+
+def _build_pt_openlogin_data(login_url, jar):
+    query_map = parse_qs(urlsplit(login_url).query, keep_blank_values=True)
+
+    def q(name, default=""):
+        values = query_map.get(name, [])
+        return values[0] if values else default
+
+    tid = _cookie_value(jar, "idt") or str(int(time.time()))
+    auth_time = str(int(time.time() * 1000))
+    items = [
+        ("which", ""),
+        ("refer_cgi", q("refer_cgi", "m_authorize")),
+        ("response_type", q("response_type", "token")),
+        ("client_id", q("client_id", "102061775")),
+        ("state", ""),
+        ("display", ""),
+        ("openapi", "1011"),
+        ("switch", q("switch", "1")),
+        ("src", "1"),
+        ("sdkv", q("sdkv", "3.5.17.lite")),
+        ("sdkp", q("sdkp", "a")),
+        ("tid", tid),
+        ("pf", q("pf", "openmobile_android")),
+        ("need_pay", "0"),
+        ("browser", "0"),
+        ("browser_error", ""),
+        ("serial", ""),
+        ("token_key", ""),
+        ("redirect_uri", q("redirect_uri", "auth://tauth.qq.com/")),
+        ("sign", q("sign", "")),
+        ("time", q("time", "")),
+        ("status_version", ""),
+        ("status_os", q("status_os", "12")),
+        ("status_machine", q("status_machine", "")),
+        ("page_type", "1"),
+        ("has_auth", "1"),
+        ("update_auth", "1"),
+        ("auth_time", auth_time),
+        ("loginfrom", ""),
+        ("h5sig", q("h5sig", "")),
+        ("loginty", q("loginty", "6")),
+    ]
+    return urlencode(items)
+
+
 def make_qq_qr():
     jar = CookieJar()
     opener = build_opener(HTTPCookieProcessor(jar), StopRedirect())
     xlogin_headers = {
         "User-Agent": QQ_XLOGIN_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
         "Referer": "https://openmobile.qq.com/",
         "X-Requested-With": "com.tencent.apps.valorant",
         "Cookie": "accountType=5; clientType=9",
@@ -280,22 +338,13 @@ def make_qq_qr():
     html = raw_html.decode("utf-8", errors="ignore")
     sig_match = re.search(r"""g_login_sig\s*=\s*(?:encodeURIComponent\()?['"]([^'"]+)['"]""", html)
     login_sig = sig_match[1] if sig_match else _cookie_value(jar, "pt_login_sig")
-    ver_match = re.search(r"/monorepo/([^/]+)/ptlogin/js/", html)
-    jsver = ver_match[1] if ver_match else "28d22679"
+    jsver = _extract_jsver(html)
     aegis_uid = _cookie_value(jar, "__aegis_uid")
     if not aegis_uid:
         sip, cip = _cookie_value(jar, "pt_serverip"), _cookie_value(jar, "pt_clientip")
         if sip and cip:
             aegis_uid = f"{sip}-{cip}-4458"
-    tid = _cookie_value(jar, "idt") or str(int(time.time()))
-    openlogin = urlencode({
-        "tid": tid,
-        "auth_time": str(int(time.time() * 1000)),
-        "openapi": "1011",
-        "page_type": "1",
-        "has_auth": "1",
-        "update_auth": "1",
-    })
+    openlogin = _build_pt_openlogin_data(QQ_XLOGIN_URL, jar)
     qr_params = {
         "s": "8",
         "e": "0",
@@ -309,6 +358,7 @@ def make_qq_qr():
     qr_headers = {
         "User-Agent": QQ_XLOGIN_UA,
         "Referer": QQ_XLOGIN_URL,
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
         "X-Requested-With": "com.tencent.apps.valorant",
     }
     _, _, qr_bytes = _qq_open(opener, PTQR_SHOW_URL + "?" + urlencode(qr_params), headers=qr_headers)
@@ -333,9 +383,11 @@ def wait_for_qq_tokens(session, stop):
     poll_headers = {
         "User-Agent": QQ_EMULATOR_UA,
         "Referer": QQ_XLOGIN_URL,
+        "Accept": "*/*",
         "X-Requested-With": "com.tencent.apps.valorant",
     }
     deadline = time.monotonic() + 120
+    stop.wait(1.5)
     while not stop.is_set() and time.monotonic() < deadline:
         params = {
             "u1": QQ_CALLBACK_URL,
@@ -363,19 +415,21 @@ def wait_for_qq_tokens(session, stop):
             stop.wait(2)
             continue
         text = raw.decode("utf-8", errors="ignore")
-        if re.search(r"滑块|人机验证|captcha", text, re.I):
-            raise RuntimeError("QQ 登录状态校验涉及人机验证，已停止")
         parsed = parse_ptui_cb(text)
         if not parsed:
             raise RuntimeError("QQ 登录返回异常响应")
-        code, redirect_url, _ = parsed
+        code, redirect_url, msg = parsed
+        if re.search(r"滑块|人机验证|captcha", msg, re.I):
+            raise RuntimeError("QQ 登录状态校验涉及人机验证，已停止")
         if code in ("66", "67"):
             stop.wait(2)
             continue
         if code == "65":
             return None
+        if code == "68":
+            raise RuntimeError("QQ 扫码已取消")
         if code != "0":
-            raise RuntimeError("QQ 登录已取消或返回异常状态")
+            raise RuntimeError(f"QQ 登录返回异常状态（code={code}：{msg or '未知错误'}）")
         openid, access_token = extract_qq_tokens(redirect_url)
         if openid and access_token:
             return openid, access_token

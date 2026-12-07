@@ -46,6 +46,14 @@ class QQLoginTests(unittest.TestCase):
         with patch.object(zhangwa, "_qq_open", side_effect=responses), patch.object(stop, "wait", return_value=False):
             self.assertEqual(zhangwa.wait_for_qq_tokens(session, stop), ("QQ_OPEN", "QQ_TOK"))
 
+    def test_build_pt_openlogin_data_includes_required_oauth_fields(self):
+        data = zhangwa._build_pt_openlogin_data(zhangwa.QQ_XLOGIN_URL, CookieJar())
+        self.assertIn("client_id=102061775", data)
+        self.assertIn("refer_cgi=m_authorize", data)
+        self.assertIn("sign=a6479455d3e49b597350f13f776a6288", data)
+        self.assertIn("h5sig=", data)
+        self.assertIn("redirect_uri=auth%3A%2F%2Ftauth.qq.com%2F", data)
+
     def test_wait_for_qq_tokens_expired_returns_none(self):
         session = {
             "opener": object(),
@@ -56,10 +64,11 @@ class QQLoginTests(unittest.TestCase):
             "aegis_uid": "",
             "openlogin": "tid=1",
         }
+        stop = threading.Event()
         with patch.object(
             zhangwa, "_qq_open", return_value=(200, {}, "ptuiCB('65','0','','0','二维码已失效','')".encode())
-        ):
-            self.assertIsNone(zhangwa.wait_for_qq_tokens(session, threading.Event()))
+        ), patch.object(stop, "wait", return_value=False):
+            self.assertIsNone(zhangwa.wait_for_qq_tokens(session, stop))
 
     def test_exchange_qq_and_cookie(self):
         reply = {
