@@ -70,7 +70,7 @@ def main():
                 events.put((event, action()))
             except Exception as exc:
                 events.put(("error", str(exc) if isinstance(exc, RuntimeError) else
-                            "请求未完成，请检查网络和仓库权限后重试。"))
+                            f"请求未完成（{type(exc).__name__}），请检查网络和仓库权限后重试。"))
         threading.Thread(target=run, daemon=True).start()
 
     def start():

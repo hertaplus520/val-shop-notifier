@@ -33,20 +33,25 @@ jobs:
           client.write_text(expected, encoding="ascii")
           args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed",
                   "--name", "ValShop", "--paths", ".", "--add-data", f"{client}:valshop",
-                  "--collect-all", "nacl"]
+                  "--collect-all", "nacl", "--collect-all", "cffi", "--hidden-import", "_cffi_backend"]
           if sys.platform == "win32":
               args.append("--onefile")
           subprocess.run([*args, "valshop/helper_gui.py"], check=True)
           if sys.platform == "darwin":
-              bundled = pathlib.Path("dist/ValShop.app/Contents/Frameworks/valshop/client_id.txt")
+              fw = pathlib.Path("dist/ValShop.app/Contents/Frameworks")
+              bundled = fw / "valshop/client_id.txt"
               if bundled.read_text(encoding="ascii") != expected:
                   sys.exit("macOS 包内 Client ID 不匹配")
+              if not list(fw.rglob("_cffi_backend*.so")):
+                  sys.exit("macOS 包内缺少 _cffi_backend")
               subprocess.run(["ditto", "-c", "-k", "--keepParent", "dist/ValShop.app", "ValShop-macOS.zip"], check=True)
           else:
               archive = CArchiveReader("dist/ValShop.exe")
               key = next(k for k in archive.toc if k.replace(chr(92), "/") == client.as_posix())
               if archive.extract(key).decode("ascii") != expected:
                   sys.exit("Windows 包内 Client ID 不匹配")
+              if not any("_cffi_backend" in k for k in archive.toc):
+                  sys.exit("Windows 包内缺少 _cffi_backend")
               shutil.copy2("dist/ValShop.exe", "ValShop-Windows.exe")
       - uses: actions/upload-artifact@v4
         with:

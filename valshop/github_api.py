@@ -2,7 +2,7 @@
 import base64
 import json
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 
@@ -31,12 +31,20 @@ def send(url, method, *, token=None, payload=None, form=False):
         else:
             body = json.dumps(payload).encode()
             headers["Content-Type"] = "application/json"
-    try:
-        with build_opener(StopRedirect()).open(Request(url, data=body, method=method, headers=headers),
-                                                timeout=30) as response:
-            data = response.read()
-    except HTTPError as exc:
-        raise GitHubError(exc.code) from None
+    for attempt in range(3):
+        try:
+            with build_opener(StopRedirect()).open(Request(url, data=body, method=method, headers=headers),
+                                                    timeout=30) as response:
+                data = response.read()
+            break
+        except HTTPError as exc:
+            raise GitHubError(exc.code) from None
+        except (URLError, OSError) as exc:
+            if attempt < 2:
+                time.sleep(2)
+                continue
+            reason = getattr(exc, "reason", exc)
+            raise RuntimeError(f"GitHub 连接失败（{type(reason).__name__}）") from None
     return json.loads(data) if data else {}
 
 
@@ -99,7 +107,14 @@ class Setup:
 
     def write_secrets(self, path, login, smtp):
         from nacl.public import PublicKey, SealedBox
-        key = self.api("GET", path + "/actions/secrets/public-key")
+        for attempt in range(6):
+            try:
+                key = self.api("GET", path + "/actions/secrets/public-key")
+                break
+            except GitHubError as exc:
+                if exc.status != 404 or attempt == 5:
+                    raise
+                time.sleep(2)
         box = SealedBox(PublicKey(base64.b64decode(key["key"])))
         route = path + "/actions/secrets/"
         def put(name, value):
