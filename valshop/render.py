@@ -3,6 +3,7 @@ import html
 import re
 from urllib.parse import urlsplit
 
+from valshop.icons import tier_from_quality
 from valshop.wishlist import match_wishes
 
 
@@ -118,28 +119,47 @@ def shop_images(items, lookup):
     return [(lookup(item) if lookup else None) or picture(item.get("goods_pic")) for item in items]
 
 
-def render(sample, day, owner, mode, wishlist, *, icon_lookup=None, images=None, diary=()):
+def shop_tiers(items, lookup=None):
+    return [(lookup(item) if lookup else "") or tier_from_quality(item.get("quality")) for item in items]
+
+
+def render(sample, day, owner, mode, wishlist, *, icon_lookup=None, images=None,
+           diary=(), tiers=None, luck=(), card_url=None):
     if mode not in {"simple", "full"}:
         raise ValueError("MODE 必须是 simple 或 full")
     items = daily_items(sample)
     wishes = match_wishes(wishlist, items) if isinstance(wishlist, str) else wishlist
+    tier_list = list(tiers) if tiers is not None else []
+    show_tiers = any(tier_list)
     rows = [f"@{owner}", "", f"今日商店（{day}）", ""]
     if mode == "full":
         if images is None:
             images = shop_images(items, icon_lookup)
-        rows.extend(["| 图片 | 皮肤 | 价格 |", "|---|---|---:|"])
+        if show_tiers:
+            rows.extend(["| 图片 | 皮肤 | 品质 | 价格 |", "|---|---|---|---:|"])
+        else:
+            rows.extend(["| 图片 | 皮肤 | 价格 |", "|---|---|---:|"])
     for index, item in enumerate(items):
         name = item.get("goods_name")
         cost = price(item.get("rmb_price"))
         name = html.escape(name).replace("|", "\\|").replace("\n", " ")
+        tier = html.escape(tier_list[index]) if index < len(tier_list) and tier_list[index] else ""
         if mode == "simple":
-            rows.append(f"- {name}：{cost} 点券")
+            suffix = f"（{tier}）" if tier else ""
+            rows.append(f"- {name}{suffix}：{cost} 点券")
         else:
             url = images[index]
             image = f"![{name}]({url})" if url else ""
-            rows.append(f"| {image} | {name} | {cost} 点券 |")
+            if show_tiers:
+                rows.append(f"| {image} | {name} | {tier or '-'} | {cost} 点券 |")
+            else:
+                rows.append(f"| {image} | {name} | {cost} 点券 |")
+    if card_url:
+        rows.extend(["", f"[查看/保存今日商店卡片长图]({card_url})"])
     if suspect(sample):
         rows.extend(["", "检测到疑似夜市数据，已保存样本"])
+    if luck:
+        rows.extend(["", "  \n".join(html.escape(line) for line in luck)])
     if diary:
         rows.extend(["", "  \n".join(html.escape(line) for line in diary)])
     hit = any(skin for _, skin in wishes.values())

@@ -19,6 +19,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: 安装卡片渲染依赖
+        if: vars.MODE != 'simple'
+        run: |
+          python3 -m pip install --quiet "Pillow>=10,<14"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-wqy-zenhei
       - name: 查询当日商店
         id: prepare
         env:
@@ -34,6 +40,14 @@ jobs:
         with:
           name: shop-sample-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/valshop-daily/shop.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: 保存商店卡片长图
+        if: always() && steps.prepare.outputs.card == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: shop-card-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/valshop-daily/shop-card.png
           retention-days: 30
           if-no-files-found: error
       - name: 发布 Issue

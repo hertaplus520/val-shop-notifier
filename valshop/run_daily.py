@@ -7,10 +7,12 @@ from pathlib import Path
 import subprocess
 import sys
 
-from valshop.zhangwa import LoginExpired, check_shop, fetch_shop
-from valshop.render import daily_items, render, sanitize, shop_images, suspect
+from valshop.card import render_shop_card, upload_latest_card
 from valshop.icons import load_lookup
+from valshop.render import daily_items, render, sanitize, shop_images, shop_tiers, suspect
+from valshop.stats import record as record_luck
 from valshop.wishlist import match_wishes, record
+from valshop.zhangwa import LoginExpired, check_shop, fetch_shop
 
 
 def api(method, path, payload=None, *, pages=False):
@@ -94,11 +96,28 @@ def prepare(directory, owner):
     diary = record(wishes, shop_date)
     quiet = os.getenv("WISHLIST_ONLY", "").strip().lower() == "true"
     if quiet and wishes and not any(skin for _, skin in wishes.values()) and not suspect(sample):
-        print("免打扰：今日未命中心愿单，已记录蹲皮进度，跳过每日 Issue 和 SMTP。")
+        record_luck(shop_date, items, shop_tiers(items, None))
+        print("免打扰：今日未命中心愿单，已记录蹲皮进度与欧气统计，跳过每日 Issue 和 SMTP。")
         return
-    images = shop_images(items, load_lookup()) if mode == "full" else []
-    title, body = render(sample, shop_date, owner, mode, wishes, images=images, diary=diary)
-    issue = dict(title=title, body=body, day=shop_date.isoformat(), images=images, diary=diary)
+    lookup = load_lookup() if mode == "full" else None
+    images = shop_images(items, lookup) if mode == "full" else []
+    tiers = shop_tiers(items, getattr(lookup, "tier", None))
+    luck = record_luck(shop_date, items, tiers)
+    card_url = None
+    if mode == "full" and (os.environ.get("GITHUB_REPOSITORY") or os.environ.get("VALSHOP_RENDER_CARD")):
+        card_path = directory / "shop-card.png"
+        try:
+            render_shop_card(card_path, shop_date, items, images, tiers,
+                             wishes=wishes, luck=luck, diary=diary)
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
+                print("card=true", file=out)
+            card_url = upload_latest_card(card_path, shop_date)
+        except Exception as exc:
+            print(f"::warning::商店卡片长图生成或上传跳过（{type(exc).__name__}），不影响每日推送。")
+    title, body = render(sample, shop_date, owner, mode, wishes, images=images,
+                         diary=diary, tiers=tiers, luck=luck["lines"], card_url=card_url)
+    issue = dict(title=title, body=body, day=shop_date.isoformat(), images=images,
+                 diary=diary, tiers=tiers, luck=luck["lines"])
     (directory / "issue.json").write_text(json.dumps(issue), encoding="utf8")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
         print("publish=true", file=out)
