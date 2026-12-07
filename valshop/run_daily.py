@@ -122,12 +122,17 @@ def prepare(directory, owner):
                              wishes=wishes, luck=luck, diary=diary)
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
                 print("card=true", file=out)
-            if os.getenv("SAVE_CARD_TO_REPO", "").strip().lower() == "true":
-                card_url = upload_latest_card(card_path, shop_date)
-            if not card_url and repo and run_id:
+            if repo and run_id:
                 card_url = f"https://github.com/{repo}/actions/runs/{run_id}#artifacts"
+            if os.getenv("SAVE_CARD_TO_REPO", "").strip().lower() == "true":
+                try:
+                    uploaded_url = upload_latest_card(card_path, shop_date)
+                    if uploaded_url:
+                        card_url = uploaded_url
+                except Exception as exc:
+                    print(f"::warning::商店卡片提交到仓库失败（{type(exc).__name__}），改用当次运行产物链接。")
         except Exception as exc:
-            print(f"::warning::商店卡片长图生成或上传跳过（{type(exc).__name__}），不影响每日推送。")
+            print(f"::warning::商店卡片长图生成跳过（{type(exc).__name__}），不影响每日推送。")
     title, body = render(sample, shop_date, owner, mode, wishes, images=images,
                          diary=diary, tiers=tiers, luck=luck["lines"], card_url=card_url)
     issue = dict(title=title, body=body, day=shop_date.isoformat(), images=images,

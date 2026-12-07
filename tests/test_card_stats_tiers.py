@@ -16,7 +16,7 @@ from valshop.card import _fetch_image, render_shop_card, upload_latest_card
 from valshop.github_api import GitHubError
 from valshop.icons import build_lookup, build_tier_lookup, tier_from_quality
 from valshop.mail import shop_message
-from valshop.render import md_escape, render, sanitize, shop_tiers
+from valshop.render import daily_items, md_escape, render, sanitize, shop_tiers
 from valshop.stats import advance, rate_today
 from valshop.zhangwa import is_allowed_check_sig_url
 
@@ -135,15 +135,142 @@ class TierStatsCardTests(unittest.TestCase):
         }
         cleaned = sanitize(raw, {"user_id": "u1", "wt": "t1", "uin": 123456789})
         items = cleaned["data"][0]["list"]
-        self.assertIsNone(items[0]["goods_name"])
+        self.assertEqual(items[0]["goods_name"], "名称已隐藏")
         self.assertIsNone(items[0]["goods_pic"])
         self.assertEqual(items[1]["goods_name"], "正常皮肤 0")
         self.assertEqual(items[1]["goods_pic"], "https://game.gtimg.cn/images/val/normal0.png")
+
+        # Original missing / blank / non-printable goods_name still fails daily_items validation
+        for bad_name in (None, "", "bad\nname"):
+            bad_raw = {"result": 0, "data": [{"key": "dailystore", "list": [{"goods_name": bad_name, "rmb_price": 890}]}]}
+            bad_cleaned = sanitize(bad_raw, {"user_id": "u1", "wt": "t1", "uin": 123456789})
+            self.assertIsNone(bad_cleaned["data"][0]["list"][0]["goods_name"])
+            with self.assertRaises(ValueError):
+                daily_items(bad_cleaned)
 
         # Placeholder uin=0 must NOT scrub "0" in normal names/prices
         cleaned_zero = sanitize(raw, {"user_id": "u1", "wt": "t1", "uin": 0})
         self.assertEqual(cleaned_zero["data"][0]["list"][1]["goods_name"], "正常皮肤 0")
         self.assertEqual(cleaned_zero["data"][0]["list"][1]["rmb_price"], 890)
+
+    def test_prepare_publishes_with_redacted_goods_name_in_simple_and_full(self):
+        fake_uin = "123456789"
+        prefixed_uin = "o" + fake_uin
+        offline_raw = {
+            "result": 0,
+            "data": [
+                {
+                    "key": "dailystore",
+                    "list": [
+                        {
+                            "goods_id": "11111111-1111-1111-1111-111111111111",
+                            "goods_name": f"测试皮肤{fake_uin}幻影",
+                            "goods_pic": f"https://game.gtimg.cn/images/val/{prefixed_uin}.png",
+                            "rmb_price": 1590,
+                            "quality": "orange",
+                        },
+                        {
+                            "goods_id": "22222222-2222-2222-2222-222222222222",
+                            "goods_name": f"前缀{prefixed_uin}狂徒",
+                            "goods_pic": "https://game.gtimg.cn/images/val/safe2.png",
+                            "rmb_price": 1290,
+                            "quality": "pink",
+                        },
+                        {
+                            "goods_id": "33333333-3333-3333-3333-333333333333",
+                            "goods_name": "浪漫雪国 标配",
+                            "goods_pic": "https://game.gtimg.cn/images/val/safe3.png",
+                            "rmb_price": 890,
+                            "quality": "green",
+                        },
+                    ],
+                }
+            ],
+        }
+        for mode in ("simple", "full"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                output = directory / "output"
+                captured_card = {}
+
+                def fake_render_card(out_path, day, items, images, tiers, **kwargs):
+                    captured_card["items"] = items
+                    captured_card["images"] = images
+                    return render_shop_card(out_path, day, items, images, tiers,
+                                            fetcher=lambda _u: None, **kwargs)
+
+                with patch.dict(
+                    os.environ,
+                    MODE=mode,
+                    WISHLIST="",
+                    WISHLIST_ONLY="false",
+                    SHOP_LOGIN=json.dumps({"user_id": "u1", "wt": "t1", "uin": int(fake_uin)}),
+                    GITHUB_OUTPUT=str(output),
+                    GITHUB_REPOSITORY="alice/val-shop-personal",
+                    GITHUB_RUN_ID="999",
+                    GH_TOKEN="",
+                ), patch.object(run_daily, "list_issues", return_value=[]), \
+                   patch.object(run_daily, "fetch_shop", return_value=offline_raw), \
+                   patch.object(run_daily, "load_lookup", return_value=None), \
+                   patch.object(run_daily, "render_shop_card", side_effect=fake_render_card), \
+                   redirect_stdout(StringIO()):
+                    run_daily.prepare(directory, "alice")
+
+                out_text = output.read_text(encoding="utf8")
+                self.assertIn("publish=true", out_text)
+                shop_text = (directory / "shop.json").read_text(encoding="utf8")
+                issue = json.loads((directory / "issue.json").read_text(encoding="utf8"))
+
+                for content in (shop_text, issue["body"]):
+                    self.assertIn("名称已隐藏", content)
+                    self.assertIn("浪漫雪国 标配", content)
+                    self.assertIn("1590", content)
+                    self.assertIn("1290", content)
+                    self.assertIn("890", content)
+                    self.assertNotIn(fake_uin, content)
+                    self.assertNotIn(prefixed_uin, content)
+
+                if mode == "full":
+                    card_json = json.dumps(captured_card, ensure_ascii=False)
+                    self.assertIn("名称已隐藏", card_json)
+                    self.assertIn("浪漫雪国 标配", card_json)
+                    self.assertNotIn(fake_uin, card_json)
+                    self.assertNotIn(prefixed_uin, card_json)
+                    self.assertIsNone(captured_card["images"][0])
+
+    def test_save_card_to_repo_failure_preserves_artifact_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            output = directory / "output"
+            log = StringIO()
+
+            def fake_render_card(out_path, day, items, images, tiers, **kwargs):
+                return render_shop_card(out_path, day, items, images, tiers,
+                                        fetcher=lambda _u: None, **kwargs)
+
+            with patch.dict(
+                os.environ,
+                MODE="full",
+                WISHLIST="",
+                WISHLIST_ONLY="false",
+                SAVE_CARD_TO_REPO="true",
+                SHOP_LOGIN=json.dumps({"user_id": "u1", "wt": "t1"}),
+                GITHUB_OUTPUT=str(output),
+                GITHUB_REPOSITORY="alice/val-shop-personal",
+                GITHUB_RUN_ID="999",
+                GH_TOKEN="",
+            ), patch.object(run_daily, "list_issues", return_value=[]), \
+               patch.object(run_daily, "fetch_shop", return_value=SAMPLE), \
+               patch.object(run_daily, "load_lookup", return_value=None), \
+               patch.object(run_daily, "render_shop_card", side_effect=fake_render_card), \
+               patch.object(run_daily, "upload_latest_card", side_effect=GitHubError(500)), \
+               redirect_stdout(log):
+                run_daily.prepare(directory, "alice")
+
+            issue = json.loads((directory / "issue.json").read_text(encoding="utf8"))
+            self.assertIn("publish=true", output.read_text(encoding="utf8"))
+            self.assertIn("https://github.com/alice/val-shop-personal/actions/runs/999#artifacts", issue["body"])
+            self.assertIn("::warning::", log.getvalue())
 
     def test_fetch_image_rejects_cross_domain_redirect_and_oversized_pixels(self):
         class FakeOpener:

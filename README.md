@@ -40,4 +40,4 @@ GitHub Device Flow 已接入。构建读取仓库变量 `VALSHOP_CLIENT_ID`，�
 
 每日 Issue 使用 `daily-shop` 标签。任务通过仓库 Issues 列表接口按标签和全部状态分页查询，并核对机器人作者和商店日期。商店日期以北京时间 08:00 为界，等同于 UTC 日期。北京时间 00:00–07:59 的手动查询仍归上一期商店。手动关闭当期的通知后，补跑仍会识别它。
 
-**已有旧版私有仓库（`val-shop-personal`）如何升级**：重跑新版配置助手只会更新 `SHOP_LOGIN`、变量并触发原有工作流，不会覆盖仓库内代码。要获取新版长图与欧气统计，请将本模板仓库的 `valshop/` 与 `.github/workflows/daily.yml` 同步覆盖到你自己的 `val-shop-personal`（保留 `state/` 目录、Secrets 和 Variables 不动）。若在同一私库更换为另一个游戏账号，建议清空 `state/` 目录以避免历史统计合并。
+**已有旧版私有仓库（`val-shop-personal`）如何升级**：重跑新版配置助手只会更新 `SHOP_LOGIN`、变量并触发原有工作流，不会覆盖仓库内代码。要获取新版长图与欧气统计，请将本模板仓库的 `valshop/` 与 `.github/workflows/daily.yml` 同步覆盖到你自己的 `val-shop-personal`（保留 `state/` 目录、Secrets 和 Variables 不动）。若在同一私库更换为另一个游戏账号，建议清空 `state/` 目录以避免历史统计合并；若旧号当天已发过 Issue，日期去重仍生效，新号将从下一商店日开始推送。

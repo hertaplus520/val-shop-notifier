@@ -63,12 +63,14 @@ def sanitize(raw, info):
             return out
         if isinstance(value, list):
             return [clean(child, key) for child in value]
+        if key == "goods_name" and isinstance(value, str):
+            if not (0 < len(value) <= 120 and value.isprintable()):
+                return None
+            return "名称已隐藏" if any(v in value for v in private) else value
         if any(v in str(value) for v in private):
             return None
         if key in {"goods_pic", "bg_image"}:
             return picture(value)
-        if key == "goods_name" and isinstance(value, str):
-            return value if 0 < len(value) <= 120 and value.isprintable() else None
         if key in {"title", "key", "quality"} and isinstance(value, str):
             return value if re.fullmatch(r"[\w\s./：·！!（）()｜|+\-]{1,95}", value) else None
         if key == "goods_id" and re.fullmatch(r"[a-fA-F0-9-]{36}", str(value)):
