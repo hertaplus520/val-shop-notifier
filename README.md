@@ -2,7 +2,9 @@
 
 从模板生成自己的私有仓库后，可以用 cron-job.org 在北京时间 08:05 触发每日任务。GitHub Actions 在北京时间 09:17 保留一次兜底调度，同一期商店只发布一次每日 Issue。[准点触发设置教程](docs/punctual-cron.md)
 
-仓库 Secret `SHOP_LOGIN` 保存扫码登录态。仓库变量 `MODE` 可设为 `full` 或 `simple`。名称与点券价格取自掌瓦。图文 Issue 和 HTML 邮件共用每张皮肤已选定的图片 URL，优先按 UUID 或唯一中文全名匹配全球 CDN，未匹配时使用掌瓦原图。纯文本模式跳过图片与长图渲染。脱敏样本作为私有 Actions artifact 保留 30 天。
+仓库 Secret `SHOP_LOGIN` 保存扫码登录态，Secret `SHOP_STATE_KEY` 保存 32 字节对称密钥。扫码登记含 `ct` 票据时，每日任务会在每个商店日自动调用掌瓦续期接口轮换 `ct`/`wt`，用新票据查店验活后再以 PyNaCl `SecretBox` 加密写回个人私有仓库的 `state/credential.enc`；续期未完成时自动回退验证原票据，原票据也失效时发一次 `login-expired` Issue 提醒重新扫码，并在后续查店恢复后自动关闭历史过期提醒。未配置 `SHOP_STATE_KEY` 的旧仓库仍按原模式兼容运行。
+
+仓库变量 `MODE` 可设为 `full` 或 `simple`。名称与点券价格取自掌瓦。图文 Issue 和 HTML 邮件共用每张皮肤已选定的图片 URL，优先按 UUID 或唯一中文全名匹配全球 CDN，未匹配时使用掌瓦原图。纯文本模式跳过图片与长图渲染。脱敏样本作为私有 Actions artifact 保留 30 天。
 
 ### 皮肤品质、卡片长图与欧气统计
 

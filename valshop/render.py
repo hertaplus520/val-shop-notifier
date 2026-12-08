@@ -37,7 +37,7 @@ def md_escape(text):
 
 def sanitize(raw, info):
     """Retain containers and shop fields. Unknown scalar values are redacted."""
-    private = {str(info[k]) for k in ("user_id", "wt", "ct", "access_token", "openid")
+    private = {str(info[k]) for k in ("user_id", "wt", "ct", "access_token", "openid", "ctt", "sk")
                if info.get(k)}
     raw_uin = info.get("uin")
     if raw_uin is not None:

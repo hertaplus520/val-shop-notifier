@@ -1,6 +1,7 @@
 """GitHub device authorization and private template setup."""
 import base64
 import json
+import secrets
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -11,6 +12,8 @@ from valshop.zhangwa import StopRedirect
 TEMPLATE = "hertaplus520/val-shop-notifier"
 DESTINATION = "val-shop-personal"
 GITHUB_API = "https://api.github.com"
+
+LOGIN_FIELDS = ("wt", "user_id", "access_token", "openid", "third_type", "uin", "ctt", "sk", "ct")
 
 
 class GitHubError(RuntimeError):
@@ -105,23 +108,39 @@ class Setup:
             self.api("PATCH", path, {"has_issues": True})
         return path, repo["default_branch"]
 
-    def write_secrets(self, path, login, smtp):
-        from nacl.public import PublicKey, SealedBox
+    def _public_key(self, path):
         for attempt in range(6):
             try:
-                key = self.api("GET", path + "/actions/secrets/public-key")
-                break
+                return self.api("GET", path + "/actions/secrets/public-key")
             except GitHubError as exc:
                 if exc.status != 404 or attempt == 5:
                     raise
                 time.sleep(2)
-        box = SealedBox(PublicKey(base64.b64decode(key["key"])))
-        route = path + "/actions/secrets/"
-        def put(name, value):
-            encrypted = base64.b64encode(box.encrypt(value.encode())).decode("ascii")
-            self.api("PUT", route + name, {"encrypted_value": encrypted, "key_id": key["key_id"]})
 
-        put("SHOP_LOGIN", json.dumps(login))
+    def _put_secret(self, path, name, value, key=None):
+        from nacl.public import PublicKey, SealedBox
+        key = key or self._public_key(path)
+        box = SealedBox(PublicKey(base64.b64decode(key["key"])))
+        encrypted = base64.b64encode(box.encrypt(value.encode())).decode("ascii")
+        self.api("PUT", f"{path}/actions/secrets/{name}",
+                 {"encrypted_value": encrypted, "key_id": key["key_id"]})
+        return key
+
+    def ensure_state_key(self, path):
+        try:
+            self.api("GET", path + "/actions/secrets/SHOP_STATE_KEY")
+            return False
+        except GitHubError as exc:
+            if exc.status != 404:
+                raise
+        key_b64 = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+        self._put_secret(path, "SHOP_STATE_KEY", key_b64)
+        return True
+
+    def write_secrets(self, path, login, smtp):
+        key = self._public_key(path)
+        route = path + "/actions/secrets/"
+        self._put_secret(path, "SHOP_LOGIN", json.dumps(login), key=key)
         if smtp is None:
             return
         # Keep delivery disabled during a multi-secret update. Write the password last.
@@ -132,8 +151,8 @@ class Setup:
                 raise
         for name, value in smtp.items():
             if name != "SMTP_PASS":
-                put(name, value)
-        put("SMTP_PASS", smtp["SMTP_PASS"])
+                self._put_secret(path, name, value, key=key)
+        self._put_secret(path, "SMTP_PASS", smtp["SMTP_PASS"], key=key)
 
     def configure(self, info, mode, wishlist, smtp=None, *, wishlist_only=False):
         from valshop.zhangwa import fetch_shop, check_shop
@@ -148,7 +167,10 @@ class Setup:
         if not daily_group(shop).get("list"):
             raise RuntimeError("账号未返回每日商店商品")
         path, branch = self.repository()
-        login = {k: info[k] for k in ("wt", "user_id", "access_token", "openid", "third_type", "uin") if info.get(k)}
+        login = {k: info[k] for k in LOGIN_FIELDS if info.get(k)}
+        if login.get("ct"):
+            self.ensure_state_key(path)
+            login["enrollment"] = secrets.token_hex(16)
         self.write_secrets(path, login, smtp)
         for name, value in (("MODE", mode), ("WISHLIST", wishlist.strip()),
                             ("WISHLIST_ONLY", "true" if wishlist_only else "false")):

@@ -19,6 +19,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: 准备加密库
+        timeout-minutes: 2
+        env:
+          RENEWAL_ENABLED: ${{ secrets.SHOP_STATE_KEY != '' }}
+        run: |
+          if [[ "$RENEWAL_ENABLED" == true ]] && ! python3 -c 'import nacl.secret' 2>/dev/null; then
+            python3 -m pip install --disable-pip-version-check --quiet --target "$RUNNER_TEMP/valshop-deps" 'PyNaCl>=1.5,<2'
+            echo "PYTHONPATH=.:$RUNNER_TEMP/valshop-deps" >> "$GITHUB_ENV"
+          fi
       - name: 安装卡片渲染依赖
         if: vars.MODE != 'simple'
         continue-on-error: true
@@ -32,6 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHOP_LOGIN: ${{ secrets.SHOP_LOGIN }}
+          SHOP_STATE_KEY: ${{ secrets.SHOP_STATE_KEY }}
           MODE: ${{ vars.MODE }}
           WISHLIST: ${{ vars.WISHLIST }}
           WISHLIST_ONLY: ${{ vars.WISHLIST_ONLY || 'false' }}
