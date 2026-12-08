@@ -2,6 +2,7 @@ import base64
 import gzip
 import hashlib
 from http.cookiejar import CookieJar
+from http.cookies import SimpleCookie
 import io
 import json
 import queue
@@ -47,6 +48,7 @@ PTQR_LOGIN_URL = "https://xui.ptlogin2.qq.com/ssl/ptqrlogin"
 OPENMOBILE_REDIRECT_URL = "https://openmobile.qq.com/oauth2.0/m_get_redirect_url"
 QQ_LOGIN_BY_QQ_URL = MVAL + "/go/auth/login_by_qq?source_game_zone=agame&game_zone=agame"
 QQ_CALLBACK_URL = "http://connect.qq.com"
+QQ_CHECK_SIG_HOSTS = frozenset({"ptlogin2.qq.com", "ssl.ptlogin2.qq.com", "xui.ptlogin2.qq.com"})
 
 QQ_XLOGIN_UA = (
     "Mozilla/5.0 (Linux; Android 12; 23117RK66C Build/V417IR; wv) "
@@ -76,8 +78,11 @@ def _decode_body(raw, headers):
     return raw
 
 
-def request(url, *, body=None, cookie=None, script=False, shop_headers=False):
+def request(url, *, body=None, cookie=None, script=False, shop_headers=False, refresh_cookies=None):
     headers = {"Content-Type": "application/json", "User-Agent": UA}
+    if refresh_cookies is not None:
+        headers.update({"User-Agent": "okhttp/4.10.0; okhttp3; okhttp4 com.tencent.apps.valorant/2.7.1",
+                        "X-Client-Version": "2.7.1.10064", "Accept-Language": "zh-CN,zh;q=0.9"})
     if shop_headers:
         headers.update({"GH-HEADER": "1-2-105-160-0", "Accept-Language": "zh-CN,zh;q=0.9",
                         "User-Agent": "mval/2.3.0.10050 Channel/5 Manufacturer/Xiaomi  "
@@ -92,6 +97,11 @@ def request(url, *, body=None, cookie=None, script=False, shop_headers=False):
     try:
         with build_opener(StopRedirect()).open(req, timeout=45) as response:
             raw = _decode_body(response.read(), response.headers).decode("utf-8")
+            if refresh_cookies is not None:
+                for line in response.headers.get_all("Set-Cookie", []):
+                    jar = SimpleCookie()
+                    jar.load(line)
+                    refresh_cookies.update({k: jar[k].value for k in ("tid", "ctt", "sk") if k in jar})
     except HTTPError as exc:
         if shop_headers and exc.code == 401:
             raise LoginExpired("掌瓦商店返回 HTTP 401") from None
@@ -377,9 +387,6 @@ def make_qq_qr():
     return session, qr_bytes
 
 
-QQ_CHECK_SIG_HOSTS = frozenset({"ptlogin2.qq.com", "ssl.ptlogin2.qq.com", "xui.ptlogin2.qq.com"})
-
-
 def is_allowed_check_sig_url(url):
     if not isinstance(url, str):
         return False
@@ -520,6 +527,37 @@ def login_cookie(info):
     return "; ".join(f"{k}={v}" for k, v in fields.items())
 
 
+def auth_request(endpoint, info, body):
+    cookies = {}
+    result = request(MVAL + "/go/auth/" + endpoint + "?source_game_zone=agame&game_zone=agame",
+                     body=body, cookie=login_cookie(info), refresh_cookies=cookies)
+    if any(str(result.get(key)) in {"201", "1001", "1003", "999999"} for key in ("result", "ret")):
+        raise LoginExpired(f"{endpoint} 拒绝原登录凭证")
+    if (not any(k in result for k in ("result", "ret")) or
+            any(result[k] not in (0, "0") for k in ("result", "ret") if k in result)):
+        raise RuntimeError(f"{endpoint} 未成功")
+    return result.get("data") or {}, cookies
+
+
+def refresh_tickets(old):
+    candidate = old.copy()
+    shared = dict(source_game_zone="agame", game_zone="agame")
+    data, cookies = auth_request(
+        "refresh_client_ticket", old,
+        dict(shared, ct=old["ct"], config_params={"lang_type": 0},
+             local_is_new_user=0, user_id=str(old["user_id"])),
+    )
+    tickets = data.get("ct_info") or data
+    candidate.update(
+        ct=tickets.get("ct") or data.get("ct"),
+        wt=cookies.get("tid") or tickets.get("wt") or data.get("wt"),
+    )
+    for key in ("ctt", "sk"):
+        if cookies.get(key):
+            candidate[key] = cookies[key]
+    return candidate
+
+
 def fetch_shop(info):
     return request(MVAL + "/go/mlol_store/agame/user_store", body={"_t": int(time.time())},
                    cookie=login_cookie(info), shop_headers=True)
@@ -527,7 +565,7 @@ def fetch_shop(info):
 
 def check_shop(reply):
     message = str(reply.get("errMsg") or reply.get("err_msg") or reply.get("msg") or "").lower()
-    if (str(reply.get("result")) in {"1001", "1003", "999999"}
+    if (str(reply.get("result")) in {"201", "1001", "1003", "999999"}
             or any(s in message for s in ("ticket expire", "auth web ticket fail", "登录失效"))):
         raise LoginExpired("掌瓦登录态失效")
     if type(reply.get("result")) is int and reply["result"] != 0:

@@ -4,15 +4,18 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+from time import sleep
 
 from valshop.card import render_shop_card, upload_latest_card
+from valshop.credential_state import CredentialState, GitHubRequestError, query_with_renewal
 from valshop.icons import load_lookup
 from valshop.render import daily_items, render, sanitize, shop_images, shop_tiers, suspect
 from valshop.stats import advance as advance_luck, record as record_luck
 from valshop.wishlist import match_wishes, record
-from valshop.zhangwa import LoginExpired, check_shop, fetch_shop
+from valshop.zhangwa import LoginExpired, LoginTimeout, check_shop, fetch_shop
 
 
 def api(method, path, payload=None, *, pages=False):
@@ -21,15 +24,20 @@ def api(method, path, payload=None, *, pages=False):
         args += ["--paginate", "--slurp"]
     if payload is not None:
         args += ["--input", "-"]
-    result = subprocess.run(args, input=json.dumps(payload).encode() if payload is not None else None,
-                            capture_output=True)
+    try:
+        result = subprocess.run(args, input=json.dumps(payload).encode() if payload is not None else None,
+                                capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise GitHubRequestError(method, path) from None
     if result.returncode:
-        raise RuntimeError(f"GitHub {method} {path.split('?')[0]} 请求失败")
+        match = re.search(rb"\(HTTP ([0-9]{3})\)", result.stderr)
+        raise GitHubRequestError(method, path, int(match[1]) if match else None)
     data = json.loads(result.stdout) if result.stdout.strip() else None
     return [item for page in data for item in page] if pages else data
 
 
 DAILY_LABEL = "daily-shop"
+MASK_FIELDS = ("user_id", "wt", "ct", "access_token", "openid", "ctt", "sk")
 
 
 def list_issues(label):
@@ -61,7 +69,37 @@ def expired(issues, owner):
         return
     ensure_label("login-expired", "b60205")
     api("POST", "issues", {"title": "掌瓦登录已过期", "labels": ["login-expired"],
-                           "body": f"@{owner}\n\n请在本机重新扫码登录掌瓦。"})
+                           "body": f"@{owner}\n\n请在本机重新运行配置助手扫码登录掌瓦，以重新登记自动续期凭证。"})
+
+
+def clear_expired_issues():
+    try:
+        for issue in list_issues("login-expired"):
+            if issue["state"] == "open" and any(l["name"] == "login-expired" for l in issue.get("labels", [])):
+                api("PATCH", f"issues/{issue['number']}", {"state": "closed"})
+    except RuntimeError:
+        print("::warning::关闭历史登录提醒失败，本次商店推送继续。")
+
+
+def fetch_with_retry(info):
+    try:
+        return fetch_shop(info)
+    except LoginTimeout:
+        print("商店查询超时，5 秒后重试一次。", flush=True)
+        sleep(5)
+        return fetch_shop(info)
+
+
+def mask_login(info):
+    values = [str(info[k]) for k in MASK_FIELDS if info.get(k)]
+    raw_uin = info.get("uin")
+    if raw_uin is not None:
+        uin_str = str(raw_uin).strip().lstrip("oO")
+        if uin_str and uin_str != "0":
+            values.extend((uin_str, "o" + uin_str))
+    for value in values:
+        escaped = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::add-mask::{escaped}", flush=True)
 
 
 def _safe_record_luck(shop_date, items, tiers):
@@ -78,19 +116,30 @@ def prepare(directory, owner):
     shop_date = datetime.now(timezone.utc).date()
     issues = list_issues(DAILY_LABEL)
     current = daily_issue(issues, shop_date)
+    key = os.environ.pop("SHOP_STATE_KEY", "")
     if current:
         close_older_open_issues(issues, current["number"])
         print("当天 Issue 已存在")
-        return
-    info = json.loads(os.environ.pop("SHOP_LOGIN"))
+        if not key:
+            return
+    info = json.loads(os.environ.pop("SHOP_LOGIN", "") or "{}")
     if not info.get("user_id") or not info.get("wt"):
         raise ValueError("商店 Secret 缺少凭证")
-    for value in info.values():
-        if value:
-            escaped = str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-            print(f"::add-mask::{escaped}", flush=True)
+    mask_login(info)
     try:
-        raw = fetch_shop(info)
+        if key and info.get("enrollment") and info.get("ct"):
+            def query(login):
+                mask_login(login)
+                return fetch_with_retry(login)
+
+            raw, info = query_with_renewal(info, shop_date, CredentialState(key, api), query,
+                                           already_published=bool(current))
+        elif current:
+            return
+        else:
+            raw = fetch_with_retry(info)
+        if current:
+            return
         sample = sanitize(raw, info)
         (directory / "shop.json").write_text(json.dumps(sample, ensure_ascii=False, indent=2), encoding="utf8")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
@@ -99,6 +148,7 @@ def prepare(directory, owner):
     except LoginExpired:
         expired(list_issues("login-expired"), owner)
         return
+    clear_expired_issues()
     mode = os.getenv("MODE") or "full"
     items = daily_items(sample)
     wishes = match_wishes(os.getenv("WISHLIST", ""), items)
