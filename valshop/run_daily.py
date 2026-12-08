@@ -64,8 +64,7 @@ def ensure_label(name, color):
 
 
 def expired(issues, owner):
-    if any(i["state"] == "open" and any(l["name"] == "login-expired" for l in i["labels"])
-           for i in issues):
+    if any(i["state"] == "open" and any((l.get("name") if isinstance(l, dict) else l) == "login-expired" for l in i.get("labels", [])) for i in issues):
         return
     ensure_label("login-expired", "b60205")
     api("POST", "issues", {"title": "掌瓦登录已过期", "labels": ["login-expired"],
@@ -75,7 +74,7 @@ def expired(issues, owner):
 def clear_expired_issues():
     try:
         for issue in list_issues("login-expired"):
-            if issue["state"] == "open" and any(l["name"] == "login-expired" for l in issue.get("labels", [])):
+            if issue["state"] == "open" and any((l.get("name") if isinstance(l, dict) else l) == "login-expired" for l in issue.get("labels", [])):
                 api("PATCH", f"issues/{issue['number']}", {"state": "closed"})
     except RuntimeError:
         print("::warning::关闭历史登录提醒失败，本次商店推送继续。")
